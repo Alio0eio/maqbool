@@ -75,38 +75,28 @@ export default function RecruiterSignUpPage() {
       setError("Enter your company name.");
       return;
     }
-    if (user && user.role !== "recruiter") {
-      setError("This account is not a recruiter account. Sign out and create a company account to continue.");
-      return;
-    }
-    if (!user && !PASSWORD_RULE.test(form.password)) {
+    if (!accountCreated && !PASSWORD_RULE.test(form.password)) {
       setError("Use at least 8 characters with uppercase and lowercase letters, a number, and a special character.");
       return;
     }
-    if (!user && form.password !== form.confirmPassword) {
+    if (!accountCreated && form.password !== form.confirmPassword) {
       setError("Your passwords do not match.");
       return;
     }
 
-    const email = (user?.email ?? form.email).trim().toLowerCase();
-    if (user && user.email.toLowerCase() !== email) {
-      setError(`You are signed in as ${user.email}. Sign out before creating an account for a different email.`);
-      return;
-    }
+    const email = form.email.trim().toLowerCase();
 
     setIsSubmitting(true);
     let accountWasCreated = accountCreated;
     let failedStep = "account creation";
     try {
-      if (!user) {
-        if (!accountWasCreated) {
-          await registerRecruiter(email, form.password, form.companyName.trim());
-          accountWasCreated = true;
-          setAccountCreated(true);
-        }
-        failedStep = "sign-in";
-        await login(email, form.password);
+      if (!accountWasCreated) {
+        await registerRecruiter(email, form.password, form.companyName.trim());
+        accountWasCreated = true;
+        setAccountCreated(true);
       }
+      failedStep = "sign-in";
+      await login(email, form.password);
 
       failedStep = "company workspace setup";
       const benefits = form.benefits
@@ -240,18 +230,23 @@ export default function RecruiterSignUpPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="recruiter-email">Company email</Label>
+                    <Label htmlFor="recruiter-email">New account email</Label>
                     <Input
                       id="recruiter-email"
                       type="email"
                       autoComplete="email"
                       maxLength={320}
-                      placeholder="alex@company.com"
-                      value={user?.email ?? form.email}
+                      placeholder="you@company.com"
+                      value={form.email}
                       onChange={(event) => updateField("email", event.target.value)}
                       required
-                      disabled={!!user || accountCreated}
+                      disabled={accountCreated}
                     />
+                    {user && !accountCreated && (
+                      <p className="text-xs text-muted-foreground">
+                        You are signed in already. This form creates a separate recruiter account and switches to it.
+                      </p>
+                    )}
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="recruiter-password">Password</Label>
@@ -261,8 +256,8 @@ export default function RecruiterSignUpPage() {
                       autoComplete="new-password"
                       value={form.password}
                       onChange={(event) => updateField("password", event.target.value)}
-                      required={!user}
-                      disabled={!!user || accountCreated}
+                      required={!accountCreated}
+                      disabled={accountCreated}
                     />
                   </div>
                   <div className="space-y-1.5">
@@ -273,8 +268,8 @@ export default function RecruiterSignUpPage() {
                       autoComplete="new-password"
                       value={form.confirmPassword}
                       onChange={(event) => updateField("confirmPassword", event.target.value)}
-                      required={!user}
-                      disabled={!!user || accountCreated}
+                      required={!accountCreated}
+                      disabled={accountCreated}
                     />
                   </div>
                 </div>
