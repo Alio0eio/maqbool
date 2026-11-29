@@ -156,11 +156,16 @@ function buildErrorMessage(response: Response, data: unknown): string {
     return text ? `${prefix}: ${truncate(text)}` : prefix;
   }
 
+  const nestedError =
+    data && typeof data === "object"
+      ? (data as Record<string, unknown>).error
+      : undefined;
   const title = getStringField(data, "title");
   const detail = getStringField(data, "detail");
   const message =
     getStringField(data, "message") ??
     getStringField(data, "error_description") ??
+    getStringField(nestedError, "message") ??
     getStringField(data, "error");
 
   if (title && detail) return `${prefix}: ${title} — ${detail}`;

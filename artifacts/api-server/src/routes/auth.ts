@@ -80,7 +80,12 @@ export function createAuthRouter(database: typeof db = db): IRouter {
     async (req: Request, res: Response, next: NextFunction) => {
       const parsed = registerRequestSchema.safeParse(req.body);
       if (!parsed.success) {
-        next(createHttpError("Invalid registration data", 400));
+        const validationErrors = parsed.error.issues
+          .map(({ path, message }) =>
+            `${path.length > 0 ? `${path.join(".")}: ` : ""}${message}`,
+          )
+          .join("; ");
+        next(createHttpError(`Invalid registration data. ${validationErrors}`, 400));
         return;
       }
 
