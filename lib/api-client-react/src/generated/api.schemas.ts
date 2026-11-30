@@ -213,8 +213,10 @@ export type ScreeningQuestionType = typeof ScreeningQuestionType[keyof typeof Sc
 
 export const ScreeningQuestionType = {
   text: 'text',
+  single_choice: 'single_choice',
   multiple_choice: 'multiple_choice',
   yes_no: 'yes_no',
+  number: 'number',
 } as const;
 
 export interface ScreeningQuestion {
@@ -222,9 +224,11 @@ export interface ScreeningQuestion {
   jobId: number;
   question: string;
   type: ScreeningQuestionType;
-  options?: string[];
+  options: string[];
   required: boolean;
-  order?: number;
+  order: number;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export type ScreeningQuestionsInputQuestionsItemType = typeof ScreeningQuestionsInputQuestionsItemType[keyof typeof ScreeningQuestionsInputQuestionsItemType];
@@ -232,20 +236,60 @@ export type ScreeningQuestionsInputQuestionsItemType = typeof ScreeningQuestions
 
 export const ScreeningQuestionsInputQuestionsItemType = {
   text: 'text',
+  single_choice: 'single_choice',
   multiple_choice: 'multiple_choice',
   yes_no: 'yes_no',
+  number: 'number',
 } as const;
 
 export type ScreeningQuestionsInputQuestionsItem = {
+  id?: number;
   question: string;
   type: ScreeningQuestionsInputQuestionsItemType;
   options?: string[];
   required: boolean;
-  order?: number;
+  order: number;
 };
 
 export interface ScreeningQuestionsInput {
   questions: ScreeningQuestionsInputQuestionsItem[];
+}
+
+export type ScreeningQuestionsCreateInputQuestionsItemType = typeof ScreeningQuestionsCreateInputQuestionsItemType[keyof typeof ScreeningQuestionsCreateInputQuestionsItemType];
+
+
+export const ScreeningQuestionsCreateInputQuestionsItemType = {
+  text: 'text',
+  single_choice: 'single_choice',
+  multiple_choice: 'multiple_choice',
+  yes_no: 'yes_no',
+  number: 'number',
+} as const;
+
+export type ScreeningQuestionsCreateInputQuestionsItem = {
+  /**
+     * @minLength 1
+     * @maxLength 2000
+     */
+  question: string;
+  type: ScreeningQuestionsCreateInputQuestionsItemType;
+  /**
+     * @maxItems 50
+     * @items.minLength 1
+     * @items.maxLength 300
+     */
+  options?: string[];
+  required: boolean;
+  /** @minimum 0 */
+  order: number;
+};
+
+export interface ScreeningQuestionsCreateInput {
+  /**
+     * @minItems 1
+     * @maxItems 50
+     */
+  questions: ScreeningQuestionsCreateInputQuestionsItem[];
 }
 
 export type ApplicationStatus = typeof ApplicationStatus[keyof typeof ApplicationStatus];

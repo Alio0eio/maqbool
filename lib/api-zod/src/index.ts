@@ -8,3 +8,5 @@ export type { ApplyJobBody, ListJobsQuery } from "./jobs";
 export * from "./recruiter";
 export * from "./generated/api";
 export * from "./generated/types";
+export * from './generated/api';
+export * from './generated/types';

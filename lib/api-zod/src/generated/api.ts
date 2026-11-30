@@ -350,7 +350,8 @@ export const PublishJobResponse = zod.object({
 
 
 /**
- * @summary Get screening questions for a job
+ * Requires an authenticated user with active membership and jobs.manage permission for the job's company.
+ * @summary Get company-authorized screening questions for a job
  */
 export const GetScreeningQuestionsParams = zod.object({
   "jobId": zod.coerce.number()
@@ -360,16 +361,19 @@ export const GetScreeningQuestionsResponseItem = zod.object({
   "id": zod.number(),
   "jobId": zod.number(),
   "question": zod.string(),
-  "type": zod.enum(['text', 'multiple_choice', 'yes_no']),
-  "options": zod.array(zod.string()).optional(),
+  "type": zod.enum(['text', 'single_choice', 'multiple_choice', 'yes_no', 'number']),
+  "options": zod.array(zod.string()),
   "required": zod.boolean(),
-  "order": zod.number().optional()
+  "order": zod.number(),
+  "createdAt": zod.coerce.date(),
+  "updatedAt": zod.coerce.date()
 })
 export const GetScreeningQuestionsResponse = zod.array(GetScreeningQuestionsResponseItem)
 
 
 /**
- * @summary Save screening questions for a job
+ * Existing question IDs are retained when supplied; omitted questions are deleted. The operation is transactional.
+ * @summary Replace screening questions for a company-authorized job
  */
 export const UpdateScreeningQuestionsParams = zod.object({
   "jobId": zod.coerce.number()
@@ -377,11 +381,12 @@ export const UpdateScreeningQuestionsParams = zod.object({
 
 export const UpdateScreeningQuestionsBody = zod.object({
   "questions": zod.array(zod.object({
+  "id": zod.number().optional(),
   "question": zod.string(),
-  "type": zod.enum(['text', 'multiple_choice', 'yes_no']),
+  "type": zod.enum(['text', 'single_choice', 'multiple_choice', 'yes_no', 'number']),
   "options": zod.array(zod.string()).optional(),
   "required": zod.boolean(),
-  "order": zod.number().optional()
+  "order": zod.number()
 }))
 })
 
@@ -389,12 +394,70 @@ export const UpdateScreeningQuestionsResponseItem = zod.object({
   "id": zod.number(),
   "jobId": zod.number(),
   "question": zod.string(),
-  "type": zod.enum(['text', 'multiple_choice', 'yes_no']),
-  "options": zod.array(zod.string()).optional(),
+  "type": zod.enum(['text', 'single_choice', 'multiple_choice', 'yes_no', 'number']),
+  "options": zod.array(zod.string()),
   "required": zod.boolean(),
-  "order": zod.number().optional()
+  "order": zod.number(),
+  "createdAt": zod.coerce.date(),
+  "updatedAt": zod.coerce.date()
 })
 export const UpdateScreeningQuestionsResponse = zod.array(UpdateScreeningQuestionsResponseItem)
+
+
+/**
+ * Creates one or more questions atomically. Requires active company membership and jobs.manage permission.
+ * @summary Create screening questions for a company-authorized job
+ */
+export const CreateScreeningQuestionsParams = zod.object({
+  "jobId": zod.coerce.number()
+})
+
+export const createScreeningQuestionsBodyQuestionsItemQuestionMax = 2000;
+
+export const createScreeningQuestionsBodyQuestionsItemOptionsItemMax = 300;
+
+export const createScreeningQuestionsBodyQuestionsItemOptionsMax = 50;
+
+export const createScreeningQuestionsBodyQuestionsItemOrderMin = 0;
+
+export const createScreeningQuestionsBodyQuestionsMax = 50;
+
+
+
+export const CreateScreeningQuestionsBody = zod.object({
+  "questions": zod.array(zod.object({
+  "question": zod.string().min(1).max(createScreeningQuestionsBodyQuestionsItemQuestionMax),
+  "type": zod.enum(['text', 'single_choice', 'multiple_choice', 'yes_no', 'number']),
+  "options": zod.array(zod.string().min(1).max(createScreeningQuestionsBodyQuestionsItemOptionsItemMax)).max(createScreeningQuestionsBodyQuestionsItemOptionsMax).optional(),
+  "required": zod.boolean(),
+  "order": zod.number().min(createScreeningQuestionsBodyQuestionsItemOrderMin)
+})).min(1).max(createScreeningQuestionsBodyQuestionsMax)
+})
+
+export const CreateScreeningQuestionsResponseItem = zod.object({
+  "id": zod.number(),
+  "jobId": zod.number(),
+  "question": zod.string(),
+  "type": zod.enum(['text', 'single_choice', 'multiple_choice', 'yes_no', 'number']),
+  "options": zod.array(zod.string()),
+  "required": zod.boolean(),
+  "order": zod.number(),
+  "createdAt": zod.coerce.date(),
+  "updatedAt": zod.coerce.date()
+})
+export const CreateScreeningQuestionsResponse = zod.array(CreateScreeningQuestionsResponseItem)
+
+
+/**
+ * Requires active company membership and jobs.manage permission for the question's job.
+ * @summary Delete a screening question
+ */
+export const DeleteScreeningQuestionParams = zod.object({
+  "jobId": zod.coerce.number(),
+  "questionId": zod.coerce.number()
+})
+
+export const DeleteScreeningQuestionResponse = zod.void()
 
 
 /**

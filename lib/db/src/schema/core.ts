@@ -1,6 +1,7 @@
 import { createInsertSchema } from "drizzle-zod";
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   check,
   date,
   index,
@@ -32,6 +33,13 @@ export const recruiterTenantRoleEnum = pgEnum("recruiter_tenant_role", [
   "billing_admin",
 ]);
 export const jobStatusEnum = pgEnum("job_status", ["draft", "published", "closed", "paused"]);
+export const screeningQuestionTypeEnum = pgEnum("screening_question_type", [
+  "text",
+  "single_choice",
+  "multiple_choice",
+  "yes_no",
+  "number",
+]);
 export const jobLocationTypeEnum = pgEnum("job_location_type", ["remote", "hybrid", "onsite"]);
 export const jobTypeEnum = pgEnum("job_type", [
   "full_time",
@@ -209,6 +217,36 @@ export const jobs = pgTable(
   (table) => [index("jobs_company_id_idx").on(table.companyId), index("jobs_status_idx").on(table.status)],
 );
 
+export const jobScreeningQuestions = pgTable(
+  "job_screening_questions",
+  {
+    id: serial("id").primaryKey(),
+    jobId: integer("job_id")
+      .notNull()
+      .references(() => jobs.id, { onDelete: "cascade" }),
+    question: text("question").notNull(),
+    type: screeningQuestionTypeEnum("type").notNull(),
+    options: jsonb("options").$type<string[]>().default([]).notNull(),
+    required: boolean("required").notNull().default(false),
+    displayOrder: integer("display_order").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("job_screening_questions_job_order_idx").on(table.jobId, table.displayOrder),
+    check("job_screening_questions_order_nonnegative", sql`${table.displayOrder} >= 0`),
+    check("job_screening_questions_text_nonempty", sql`length(trim(${table.question})) > 0`),
+    check(
+      "job_screening_questions_options_match_type",
+      sql`case
+        when jsonb_typeof(${table.options}) <> 'array' then false
+        when ${table.type} in ('single_choice', 'multiple_choice') then jsonb_array_length(${table.options}) >= 2
+        else jsonb_array_length(${table.options}) = 0
+      end`,
+    ),
+  ],
+);
+
 export const savedJobs = pgTable(
   "saved_jobs",
   {
@@ -283,6 +321,7 @@ export const insertCompanySchema = createInsertSchema(companies).omit({ id: true
 export const insertCompanyMemberSchema = createInsertSchema(companyMembers).omit({ id: true });
 export const insertCompanyInvitationSchema = createInsertSchema(companyInvitations).omit({ id: true });
 export const insertJobSchema = createInsertSchema(jobs).omit({ id: true });
+export const insertJobScreeningQuestionSchema = createInsertSchema(jobScreeningQuestions).omit({ id: true });
 export const insertSavedJobSchema = createInsertSchema(savedJobs).omit({ id: true });
 export const insertApplicationSchema = createInsertSchema(applications).omit({ id: true });
 export const insertInterviewSchema = createInsertSchema(interviews).omit({ id: true });
@@ -297,6 +336,8 @@ export type CompanyMember = typeof companyMembers.$inferSelect;
 export type InsertCompanyMember = z.infer<typeof insertCompanyMemberSchema>;
 export type Job = typeof jobs.$inferSelect;
 export type InsertJob = z.infer<typeof insertJobSchema>;
+export type JobScreeningQuestion = typeof jobScreeningQuestions.$inferSelect;
+export type InsertJobScreeningQuestion = z.infer<typeof insertJobScreeningQuestionSchema>;
 export type SavedJob = typeof savedJobs.$inferSelect;
 export type InsertSavedJob = z.infer<typeof insertSavedJobSchema>;
 export type Application = typeof applications.$inferSelect;
@@ -310,6 +351,7 @@ export type CoreSchema = {
   companies: typeof companies;
   companyMembers: typeof companyMembers;
   jobs: typeof jobs;
+  jobScreeningQuestions: typeof jobScreeningQuestions;
   savedJobs: typeof savedJobs;
   applications: typeof applications;
   interviews: typeof interviews;
