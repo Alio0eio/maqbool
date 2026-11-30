@@ -127,6 +127,121 @@ export const recruiterTeamParamsSchema = z
   })
   .strict();
 
+export const recruiterJobParamsSchema = z
+  .object({
+    jobId: z.coerce.number().int().positive(),
+  })
+  .strict();
+
+export const recruiterScreeningQuestionTypeSchema = z.enum([
+  "text",
+  "single_choice",
+  "multiple_choice",
+  "yes_no",
+  "number",
+]);
+
+const recruiterScreeningQuestionFields = {
+  id: z.number().int().positive().optional(),
+  question: z.string().trim().min(1).max(2000),
+  type: recruiterScreeningQuestionTypeSchema,
+  options: z.array(z.string().trim().min(1).max(300)).max(50).optional(),
+  required: z.boolean(),
+  order: z.number().int().min(0),
+};
+
+const recruiterScreeningQuestionSchema = z
+  .object(recruiterScreeningQuestionFields)
+  .strict()
+  .superRefine((question, context) => {
+    const options = question.options ?? [];
+    if (
+      question.type === "single_choice" ||
+      question.type === "multiple_choice"
+    ) {
+      if (options.length < 2) {
+        context.addIssue({
+          code: "custom",
+          path: ["options"],
+          message: "Choice questions require at least two options",
+        });
+      }
+      if (new Set(options.map((option) => option.toLowerCase())).size !== options.length) {
+        context.addIssue({
+          code: "custom",
+          path: ["options"],
+          message: "Choice question options must be unique",
+        });
+      }
+    } else if (options.length > 0) {
+      context.addIssue({
+        code: "custom",
+        path: ["options"],
+        message: "This question type does not accept options",
+      });
+    }
+  });
+
+const recruiterScreeningQuestionListSchema = z
+  .array(recruiterScreeningQuestionSchema)
+  .max(50)
+  .superRefine((questions, context) => {
+    const ids = questions.flatMap((question) => question.id === undefined ? [] : [question.id]);
+    if (new Set(ids).size !== ids.length) {
+      context.addIssue({
+        code: "custom",
+        message: "Question IDs must be unique",
+      });
+    }
+    const orders = questions.map((question) => question.order);
+    if (new Set(orders).size !== orders.length) {
+      context.addIssue({
+        code: "custom",
+        message: "Question order values must be unique",
+      });
+    }
+  });
+
+export const recruiterScreeningQuestionsCreateSchema = z
+  .object({
+    questions: recruiterScreeningQuestionListSchema,
+  })
+  .strict()
+  .superRefine((payload, context) => {
+    if (payload.questions.length === 0) {
+      context.addIssue({
+        code: "custom",
+        path: ["questions"],
+        message: "At least one question is required",
+      });
+    }
+    if (payload.questions.some((question) => question.id !== undefined)) {
+      context.addIssue({
+        code: "custom",
+        path: ["questions"],
+        message: "New questions cannot include IDs",
+      });
+    }
+  });
+
+export const recruiterScreeningQuestionsReplaceSchema = z
+  .object({ questions: recruiterScreeningQuestionListSchema })
+  .strict();
+
+export const recruiterScreeningQuestionResponseSchema = z
+  .object({
+    id: z.number().int().positive(),
+    jobId: z.number().int().positive(),
+    question: z.string(),
+    type: recruiterScreeningQuestionTypeSchema,
+    options: z.array(z.string()),
+    required: z.boolean(),
+    order: z.number().int().min(0),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+
 export const recruiterCandidateParamsSchema = z
   .object({
     candidateId: z.coerce.number().int().positive(),
@@ -177,6 +292,11 @@ export type RecruiterInvitationCreate = z.infer<typeof recruiterInvitationCreate
 export type RecruiterInvitationAccept = z.infer<typeof recruiterInvitationAcceptSchema>;
 export type RecruiterTeamMemberUpdate = z.infer<typeof recruiterTeamMemberUpdateSchema>;
 export type RecruiterTeamParams = z.infer<typeof recruiterTeamParamsSchema>;
+export type RecruiterJobParams = z.infer<typeof recruiterJobParamsSchema>;
+export type RecruiterScreeningQuestionType = z.infer<typeof recruiterScreeningQuestionTypeSchema>;
+export type RecruiterScreeningQuestionsCreate = z.infer<typeof recruiterScreeningQuestionsCreateSchema>;
+export type RecruiterScreeningQuestionsReplace = z.infer<typeof recruiterScreeningQuestionsReplaceSchema>;
+export type RecruiterScreeningQuestionResponse = z.infer<typeof recruiterScreeningQuestionResponseSchema>;
 export type RecruiterCandidateParams = z.infer<typeof recruiterCandidateParamsSchema>;
 export type RecruiterCandidateListQuery = z.infer<typeof recruiterCandidateListQuerySchema>;
 export type RecruiterApiError = z.infer<typeof recruiterApiErrorSchema>;

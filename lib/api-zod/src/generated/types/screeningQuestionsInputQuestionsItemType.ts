@@ -11,6 +11,8 @@ export type ScreeningQuestionsInputQuestionsItemType = typeof ScreeningQuestions
 
 export const ScreeningQuestionsInputQuestionsItemType = {
   text: 'text',
+  single_choice: 'single_choice',
   multiple_choice: 'multiple_choice',
   yes_no: 'yes_no',
+  number: 'number',
 } as const;

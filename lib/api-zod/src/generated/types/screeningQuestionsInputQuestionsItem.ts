@@ -8,9 +8,10 @@
 import type { ScreeningQuestionsInputQuestionsItemType } from './screeningQuestionsInputQuestionsItemType';
 
 export type ScreeningQuestionsInputQuestionsItem = {
+  id?: number;
   question: string;
   type: ScreeningQuestionsInputQuestionsItemType;
   options?: string[];
   required: boolean;
-  order?: number;
+  order: number;
 };

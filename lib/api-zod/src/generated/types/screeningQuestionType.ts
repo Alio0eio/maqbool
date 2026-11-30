@@ -11,6 +11,8 @@ export type ScreeningQuestionType = typeof ScreeningQuestionType[keyof typeof Sc
 
 export const ScreeningQuestionType = {
   text: 'text',
+  single_choice: 'single_choice',
   multiple_choice: 'multiple_choice',
   yes_no: 'yes_no',
+  number: 'number',
 } as const;

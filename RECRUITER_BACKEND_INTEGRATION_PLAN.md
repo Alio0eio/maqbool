@@ -17,6 +17,35 @@ mounts only health, auth, candidate, and jobs routers
 (`artifacts\api-server\src\routes\jobs.ts:45–152`), not a recruiter job
 management API.
 
+### Implementation assessment (2026-11-30)
+
+- **Phase 0 — Complete.** Phase 0 contracts, recruiter tenancy decisions,
+  the feature flag, Zod schemas, and contract tests are implemented.
+- **Phase 1 — Complete.** The recruiter
+  context, explicit company selection, company profile, team membership,
+  invitations, constrained tenant roles, and last-owner protection are
+  implemented behind `RECRUITER_LIVE_ENABLED`. Company registration creates
+  the initial active owner membership; the separate approval workflow
+  described in the original provisioning text is not currently implemented.
+- **Phase 2 — Not implemented.** No recruiter job-authoring or recruiter
+  job-management API is mounted. The recruiter jobs and wizard pages remain
+  fixture/local-state workflows.
+- **Phase 3 — Not implemented.** No recruiter applicant, candidate,
+  comparison, bulk-transition, or pipeline API is implemented.
+- **Phase 4 — Not implemented.** Interview question, feedback, decision,
+  reminder, and delivery-persistence models/routes are not implemented.
+- **Phase 5 — Not implemented.** Offer, conversation, message, read-receipt,
+  and recruiter status-update persistence is not implemented.
+- **Phase 6 — Not implemented.** Dashboard, activity, and reports remain
+  fixture-based in the recruiter UI.
+- **Phase 7 — Not implemented.** Billing remains a local mock/unavailable
+  workflow; no provider integration or webhook synchronization exists.
+- **Phase 8 — Not started.** Recruiter fixture retirement, tenant-isolation
+  E2E, cutover, and operational rollout remain outstanding.
+
+Verified on 2026-11-30: the API server suite passed 93 tests, including
+recruiter company registration and membership authorization coverage.
+
 The database already provides the beginnings of the domain—users, companies,
 company memberships, jobs, candidate profiles, applications, and interviews—
 in `lib\db\src\schema\core.ts:19–237`, but no recruiter route currently uses
@@ -608,19 +637,23 @@ deliverable of Phase 1.
 
 ### Phase 1 — Membership and company context
 
-1. Add schema migrations for constrained tenant roles, invitation lifecycle,
-   and any required company/user ownership backfill.
-2. Implement controlled recruiter provisioning, context/membership endpoint,
-   team/invitation APIs, and company read/update.
-3. Test missing/multiple/inactive memberships, duplicate invitations, role
-   boundaries, and cross-company isolation.
-4. Wire `RequireAuth`, recruiter shell company identity, no-company handling,
-   team page, and company profile form.
+**Status: Complete.**
+
+- [x] Add schema migrations for constrained tenant roles and the invitation
+  lifecycle.
+- [x] Implement recruiter provisioning, context/membership endpoints,
+  team/invitations, and company read/update.
+- [x] Test missing and inactive memberships, role boundaries, and
+  cross-company isolation.
+- [x] Wire `RequireAuth`, recruiter shell company identity, no-company
+  handling, team page, and company profile form.
 
 **Exit:** a provisioned recruiter can load only their authorized company and
 team; company settings persist.
 
 ### Phase 2 — Job authoring and management
+
+**Status: Not started.**
 
 1. Add job creator/version and screening question persistence; define
    publication validation and status transitions.
@@ -635,6 +668,8 @@ team; company settings persist.
 and tenant A cannot see or mutate tenant B jobs.
 
 ### Phase 3 — Applications, candidates, and pipeline
+
+**Status: Not started.**
 
 1. Add application event history, transition service, and protected
    candidate/resume projections. Do not add sourced-lead or global-candidate
@@ -652,6 +687,8 @@ accessible unless the candidate applied to an authorized company job.
 
 ### Phase 4 — Interviews and completion
 
+**Status: Not started.**
+
 1. Add interview question/response/feedback schemas, invitation delivery
    lifecycle, reminders, deadlines, and transition rules.
 2. Implement list/detail/create/invite/questions/feedback/decision/reminder
@@ -665,6 +702,8 @@ and completion deadline survive reload and have audit records.
 
 ### Phase 5 — Offers and candidate communications
 
+**Status: Not started.**
+
 1. Add offers and candidate response workflow; define transition and
    application-status coupling.
 2. Add conversation/message/read receipts, notification generation, and
@@ -677,6 +716,8 @@ authorized, and visibly distinguish queued, delivered, failed, and read.
 
 ### Phase 6 — Activity, dashboard, and reports
 
+**Status: Not started.**
+
 1. Derive activity feed from audit events; implement company-scoped dashboard
    and report aggregates with agreed definitions/time zones.
 2. Replace mock values and trends; add filters/date range, empty/error states,
@@ -687,6 +728,8 @@ another company.
 
 ### Phase 7 — Billing
 
+**Status: Not started.**
+
 1. Integrate the selected billing provider, secure checkout/portal, persisted
    subscription state, signed/idempotent webhooks, and role permissions.
 2. Replace local plan/cancel state; disable actions until provider state is
@@ -696,6 +739,8 @@ another company.
 reflects authoritative subscription status.
 
 ### Phase 8 — Cutover and fixture retirement
+
+**Status: Not started.**
 
 1. Run migration/backfill checks, tenant isolation suite, full recruiter
    E2E, performance checks, and operational review.

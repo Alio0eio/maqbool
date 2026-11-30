@@ -262,7 +262,8 @@ paths:
     get:
       operationId: getScreeningQuestions
       tags: [jobs]
-      summary: Get screening questions for a job
+      summary: Get company-authorized screening questions for a job
+      description: Requires an authenticated user with active membership and jobs.manage permission for the job's company.
       parameters:
         - name: jobId
           in: path
@@ -281,7 +282,8 @@ paths:
     put:
       operationId: updateScreeningQuestions
       tags: [jobs]
-      summary: Save screening questions for a job
+      summary: Replace screening questions for a company-authorized job
+      description: Existing question IDs are retained when supplied; omitted questions are deleted. The operation is transactional.
       parameters:
         - name: jobId
           in: path
@@ -303,6 +305,53 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/ScreeningQuestion"
+    post:
+      operationId: createScreeningQuestions
+      tags: [jobs]
+      summary: Create screening questions for a company-authorized job
+      description: Creates one or more questions atomically. Requires active company membership and jobs.manage permission.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScreeningQuestionsCreateInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ScreeningQuestion"
+
+  /jobs/{jobId}/screening-questions/{questionId}:
+    delete:
+      operationId: deleteScreeningQuestion
+      tags: [jobs]
+      summary: Delete a screening question
+      description: Requires active company membership and jobs.manage permission for the question's job.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: questionId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "204":
+          description: Deleted
 
   /jobs/{jobId}/stats:
     get:
@@ -1402,15 +1451,17 @@ components:
 
     ScreeningQuestion:
       type: object
-      required: [id, jobId, question, type, required]
+      required: [id, jobId, question, type, required, options, order, createdAt, updatedAt]
       properties:
         id:       { type: integer }
         jobId:    { type: integer }
         question: { type: string }
-        type:     { type: string, enum: [text, multiple_choice, yes_no] }
+        type:     { type: string, enum: [text, single_choice, multiple_choice, yes_no, number] }
         options:  { type: array, items: { type: string } }
         required: { type: boolean }
         order:    { type: integer }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
 
     ScreeningQuestionsInput:
       type: object
@@ -1420,13 +1471,32 @@ components:
           type: array
           items:
             type: object
-            required: [question, type, required]
+            required: [question, type, required, order]
             properties:
+              id:       { type: integer }
               question: { type: string }
-              type:     { type: string, enum: [text, multiple_choice, yes_no] }
+              type:     { type: string, enum: [text, single_choice, multiple_choice, yes_no, number] }
               options:  { type: array, items: { type: string } }
               required: { type: boolean }
               order:    { type: integer }
+
+    ScreeningQuestionsCreateInput:
+      type: object
+      required: [questions]
+      properties:
+        questions:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            required: [question, type, required, order]
+            properties:
+              question: { type: string, minLength: 1, maxLength: 2000 }
+              type:     { type: string, enum: [text, single_choice, multiple_choice, yes_no, number] }
+              options:  { type: array, items: { type: string, minLength: 1, maxLength: 300 }, maxItems: 50 }
+              required: { type: boolean }
+              order:    { type: integer, minimum: 0 }
 
     # ── Applications ─────────────────────
     Application:

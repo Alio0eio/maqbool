@@ -1,17 +1,22 @@
 import crypto from "node:crypto";
 import { Router, type IRouter } from "express";
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, notInArray } from "drizzle-orm";
 import {
   companies,
   companyInvitations,
   companyMembers,
   db,
+  jobScreeningQuestions,
+  jobs,
   users,
 } from "@workspace/db";
 import {
   recruiterActiveCompanySchema,
   recruiterCompanyUpdateSchema,
   recruiterInvitationCreateSchema,
+  recruiterJobParamsSchema,
+  recruiterScreeningQuestionsCreateSchema,
+  recruiterScreeningQuestionsReplaceSchema,
   recruiterTeamMemberUpdateSchema,
   recruiterTeamParamsSchema,
   type RecruiterCapability,
@@ -58,6 +63,8 @@ function requireCapability(role: RecruiterTenantRole, capability: RecruiterCapab
 
 type RecruiterRequest = {
   user?: { id: string };
+  params?: Record<string, string>;
+  body?: unknown;
   query?: Record<string, unknown>;
   cookies?: Record<string, string>;
 };
@@ -95,6 +102,208 @@ export function createRecruiterRouter(database: typeof db = db): IRouter {
         : null;
     return { memberships, active: selected };
   }
+
+  async function getAuthorizedJob(req: RecruiterRequest, jobId: number) {
+    const { active } = await getActiveMembership(req);
+    if (!active) {
+      throw createHttpError("No active company membership", 404, "NO_ACTIVE_COMPANY");
+    }
+    requireCapability(active.role, "jobs.manage");
+
+    const [job] = await database
+      .select({ id: jobs.id })
+      .from(jobs)
+      .where(and(eq(jobs.id, jobId), eq(jobs.companyId, active.companyId)))
+      .limit(1);
+    if (!job) {
+      throw createHttpError("Job not found", 404, "JOB_NOT_FOUND");
+    }
+    return job;
+  }
+
+  function serializeScreeningQuestion(question: typeof jobScreeningQuestions.$inferSelect) {
+    return {
+      id: question.id,
+      jobId: question.jobId,
+      question: question.question,
+      type: question.type,
+      options: question.options,
+      required: question.required,
+      order: question.displayOrder,
+      createdAt: question.createdAt.toISOString(),
+      updatedAt: question.updatedAt.toISOString(),
+    };
+  }
+
+  async function listScreeningQuestions(jobId: number) {
+    const questions = await database
+      .select()
+      .from(jobScreeningQuestions)
+      .where(eq(jobScreeningQuestions.jobId, jobId))
+      .orderBy(asc(jobScreeningQuestions.displayOrder), asc(jobScreeningQuestions.id));
+    return questions.map(serializeScreeningQuestion);
+  }
+
+  router.get("/jobs/:jobId/screening-questions", async (req, res, next) => {
+    try {
+      const parsed = recruiterJobParamsSchema.safeParse(req.params);
+      if (!parsed.success) {
+        next(createHttpError("Invalid job ID", 400, "VALIDATION_ERROR", parsed.error.flatten()));
+        return;
+      }
+      await getAuthorizedJob(req, parsed.data.jobId);
+      res.json(await listScreeningQuestions(parsed.data.jobId));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post("/jobs/:jobId/screening-questions", async (req, res, next) => {
+    try {
+      const parsedParams = recruiterJobParamsSchema.safeParse(req.params);
+      const parsedBody = recruiterScreeningQuestionsCreateSchema.safeParse(req.body);
+      if (!parsedParams.success || !parsedBody.success) {
+        next(createHttpError("Invalid screening questions", 400, "VALIDATION_ERROR", {
+          ...(parsedParams.success ? {} : { params: parsedParams.error.flatten() }),
+          ...(parsedBody.success ? {} : { body: parsedBody.error.flatten() }),
+        }));
+        return;
+      }
+
+      await getAuthorizedJob(req, parsedParams.data.jobId);
+      const now = new Date();
+      await database.transaction(async (transaction) => {
+        const existing = await transaction
+          .select({ displayOrder: jobScreeningQuestions.displayOrder })
+          .from(jobScreeningQuestions)
+          .where(eq(jobScreeningQuestions.jobId, parsedParams.data.jobId));
+        const existingOrders = new Set(existing.map((question) => question.displayOrder));
+        if (parsedBody.data.questions.some((question) => existingOrders.has(question.order))) {
+          throw createHttpError("Screening question order already exists", 409, "QUESTION_ORDER_CONFLICT");
+        }
+        await transaction.insert(jobScreeningQuestions).values(
+          parsedBody.data.questions.map((question) => ({
+            jobId: parsedParams.data.jobId,
+            question: question.question,
+            type: question.type,
+            options: question.options ?? [],
+            required: question.required,
+            displayOrder: question.order,
+            createdAt: now,
+            updatedAt: now,
+          })),
+        );
+      });
+
+      res.status(201).json(await listScreeningQuestions(parsedParams.data.jobId));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.put("/jobs/:jobId/screening-questions", async (req, res, next) => {
+    try {
+      const parsedParams = recruiterJobParamsSchema.safeParse(req.params);
+      const parsedBody = recruiterScreeningQuestionsReplaceSchema.safeParse(req.body);
+      if (!parsedParams.success || !parsedBody.success) {
+        next(createHttpError("Invalid screening questions", 400, "VALIDATION_ERROR", {
+          ...(parsedParams.success ? {} : { params: parsedParams.error.flatten() }),
+          ...(parsedBody.success ? {} : { body: parsedBody.error.flatten() }),
+        }));
+        return;
+      }
+
+      await getAuthorizedJob(req, parsedParams.data.jobId);
+      const { jobId } = parsedParams.data;
+      const questions = parsedBody.data.questions;
+      await database.transaction(async (transaction) => {
+        const existing = await transaction
+          .select()
+          .from(jobScreeningQuestions)
+          .where(eq(jobScreeningQuestions.jobId, jobId));
+        const existingIds = new Set(existing.map((question) => question.id));
+        const submittedIds = questions.flatMap((question) => question.id === undefined ? [] : [question.id]);
+        if (submittedIds.some((id) => !existingIds.has(id))) {
+          throw createHttpError("Screening question not found", 404, "QUESTION_NOT_FOUND");
+        }
+
+        if (submittedIds.length === 0) {
+          await transaction
+            .delete(jobScreeningQuestions)
+            .where(eq(jobScreeningQuestions.jobId, jobId));
+        } else {
+          await transaction
+            .delete(jobScreeningQuestions)
+            .where(and(
+              eq(jobScreeningQuestions.jobId, jobId),
+              notInArray(jobScreeningQuestions.id, submittedIds),
+            ));
+        }
+
+        const now = new Date();
+        for (const question of questions) {
+          const values = {
+            question: question.question,
+            type: question.type,
+            options: question.options ?? [],
+            required: question.required,
+            displayOrder: question.order,
+            updatedAt: now,
+          };
+          if (question.id === undefined) {
+            await transaction.insert(jobScreeningQuestions).values({
+              jobId,
+              ...values,
+              createdAt: now,
+            });
+          } else {
+            await transaction
+              .update(jobScreeningQuestions)
+              .set(values)
+              .where(and(
+                eq(jobScreeningQuestions.id, question.id),
+                eq(jobScreeningQuestions.jobId, jobId),
+              ));
+          }
+        }
+      });
+
+      res.json(await listScreeningQuestions(jobId));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.delete("/jobs/:jobId/screening-questions/:questionId", async (req, res, next) => {
+    try {
+      const parsedJob = recruiterJobParamsSchema.safeParse({ jobId: req.params.jobId });
+      const parsedQuestionId = Number(req.params.questionId);
+      if (
+        !parsedJob.success ||
+        !Number.isSafeInteger(parsedQuestionId) ||
+        parsedQuestionId <= 0
+      ) {
+        next(createHttpError("Invalid screening question ID", 400, "VALIDATION_ERROR"));
+        return;
+      }
+
+      await getAuthorizedJob(req, parsedJob.data.jobId);
+      const [deleted] = await database
+        .delete(jobScreeningQuestions)
+        .where(and(
+          eq(jobScreeningQuestions.id, parsedQuestionId),
+          eq(jobScreeningQuestions.jobId, parsedJob.data.jobId),
+        ))
+        .returning({ id: jobScreeningQuestions.id });
+      if (!deleted) {
+        next(createHttpError("Screening question not found", 404, "QUESTION_NOT_FOUND"));
+        return;
+      }
+      res.status(204).end();
+    } catch (error) {
+      next(error);
+    }
+  });
 
   router.get("/recruiter/context", async (req, res, next) => {
     try {

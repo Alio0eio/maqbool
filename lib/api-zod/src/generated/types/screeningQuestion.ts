@@ -12,7 +12,9 @@ export interface ScreeningQuestion {
   jobId: number;
   question: string;
   type: ScreeningQuestionType;
-  options?: string[];
+  options: string[];
   required: boolean;
-  order?: number;
+  order: number;
+  createdAt: Date;
+  updatedAt: Date;
 }

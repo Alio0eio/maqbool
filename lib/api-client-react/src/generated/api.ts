@@ -68,6 +68,7 @@ import type {
   SavedJob,
   ScreeningAnswersInput,
   ScreeningQuestion,
+  ScreeningQuestionsCreateInput,
   ScreeningQuestionsInput,
   SearchJobsParams,
   SignInInput,
@@ -1013,7 +1014,8 @@ export const getGetScreeningQuestionsUrl = (jobId: number,) => {
 }
 
 /**
- * @summary Get screening questions for a job
+ * Requires an authenticated user with active membership and jobs.manage permission for the job's company.
+ * @summary Get company-authorized screening questions for a job
  */
 export const getScreeningQuestions = async (jobId: number, options?: RequestInit): Promise<ScreeningQuestion[]> => {
 
@@ -1060,7 +1062,7 @@ export type GetScreeningQuestionsQueryError = ErrorType<unknown>
 
 
 /**
- * @summary Get screening questions for a job
+ * @summary Get company-authorized screening questions for a job
  */
 
 export function useGetScreeningQuestions<TData = Awaited<ReturnType<typeof getScreeningQuestions>>, TError = ErrorType<unknown>>(
@@ -1090,7 +1092,8 @@ export const getUpdateScreeningQuestionsUrl = (jobId: number,) => {
 }
 
 /**
- * @summary Save screening questions for a job
+ * Existing question IDs are retained when supplied; omitted questions are deleted. The operation is transactional.
+ * @summary Replace screening questions for a company-authorized job
  */
 export const updateScreeningQuestions = async (jobId: number,
     screeningQuestionsInput: ScreeningQuestionsInput, options?: RequestInit): Promise<ScreeningQuestion[]> => {
@@ -1140,7 +1143,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type UpdateScreeningQuestionsMutationError = ErrorType<unknown>
 
     /**
- * @summary Save screening questions for a job
+ * @summary Replace screening questions for a company-authorized job
  */
 export const useUpdateScreeningQuestions = <TError = ErrorType<unknown>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateScreeningQuestions>>, TError,{jobId: number;data: BodyType<ScreeningQuestionsInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
@@ -1151,6 +1154,153 @@ export const useUpdateScreeningQuestions = <TError = ErrorType<unknown>,
         TContext
       > => {
       return useMutation(getUpdateScreeningQuestionsMutationOptions(options));
+    }
+
+export const getCreateScreeningQuestionsUrl = (jobId: number,) => {
+
+
+
+
+  return `/api/jobs/${jobId}/screening-questions`
+}
+
+/**
+ * Creates one or more questions atomically. Requires active company membership and jobs.manage permission.
+ * @summary Create screening questions for a company-authorized job
+ */
+export const createScreeningQuestions = async (jobId: number,
+    screeningQuestionsCreateInput: ScreeningQuestionsCreateInput, options?: RequestInit): Promise<ScreeningQuestion[]> => {
+
+  return customFetch<ScreeningQuestion[]>(getCreateScreeningQuestionsUrl(jobId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(screeningQuestionsCreateInput)
+  }
+);}
+
+
+
+
+
+export const getCreateScreeningQuestionsMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createScreeningQuestions>>, TError,{jobId: number;data: BodyType<ScreeningQuestionsCreateInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createScreeningQuestions>>, TError,{jobId: number;data: BodyType<ScreeningQuestionsCreateInput>}, TContext> => {
+
+const mutationKey = ['createScreeningQuestions'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createScreeningQuestions>>, {jobId: number;data: BodyType<ScreeningQuestionsCreateInput>}> = (props) => {
+          const {jobId,data} = props ?? {};
+
+          return  createScreeningQuestions(jobId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateScreeningQuestionsMutationResult = NonNullable<Awaited<ReturnType<typeof createScreeningQuestions>>>
+    export type CreateScreeningQuestionsMutationBody = BodyType<ScreeningQuestionsCreateInput>
+    export type CreateScreeningQuestionsMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Create screening questions for a company-authorized job
+ */
+export const useCreateScreeningQuestions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createScreeningQuestions>>, TError,{jobId: number;data: BodyType<ScreeningQuestionsCreateInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof createScreeningQuestions>>,
+        TError,
+        {jobId: number;data: BodyType<ScreeningQuestionsCreateInput>},
+        TContext
+      > => {
+      return useMutation(getCreateScreeningQuestionsMutationOptions(options));
+    }
+
+export const getDeleteScreeningQuestionUrl = (jobId: number,
+    questionId: number,) => {
+
+
+
+
+  return `/api/jobs/${jobId}/screening-questions/${questionId}`
+}
+
+/**
+ * Requires active company membership and jobs.manage permission for the question's job.
+ * @summary Delete a screening question
+ */
+export const deleteScreeningQuestion = async (jobId: number,
+    questionId: number, options?: RequestInit): Promise<void> => {
+
+  return customFetch<void>(getDeleteScreeningQuestionUrl(jobId,questionId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getDeleteScreeningQuestionMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteScreeningQuestion>>, TError,{jobId: number;questionId: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof deleteScreeningQuestion>>, TError,{jobId: number;questionId: number}, TContext> => {
+
+const mutationKey = ['deleteScreeningQuestion'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteScreeningQuestion>>, {jobId: number;questionId: number}> = (props) => {
+          const {jobId,questionId} = props ?? {};
+
+          return  deleteScreeningQuestion(jobId,questionId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeleteScreeningQuestionMutationResult = NonNullable<Awaited<ReturnType<typeof deleteScreeningQuestion>>>
+
+    export type DeleteScreeningQuestionMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Delete a screening question
+ */
+export const useDeleteScreeningQuestion = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteScreeningQuestion>>, TError,{jobId: number;questionId: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof deleteScreeningQuestion>>,
+        TError,
+        {jobId: number;questionId: number},
+        TContext
+      > => {
+      return useMutation(getDeleteScreeningQuestionMutationOptions(options));
     }
 
 export const getGetJobStatsUrl = (jobId: number,) => {
