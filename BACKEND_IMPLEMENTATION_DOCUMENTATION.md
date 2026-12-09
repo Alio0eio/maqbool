@@ -1245,3 +1245,102 @@ and cookie refresh flow.
     feedback; failed requests do not optimistically change application data.
     API tests cover exact eligibility comparisons and one DELETE request with
     the requested ID.
+
+## 9. Recruiter Job Authoring, Versioning, and Publication
+
+The recruiter job API is implemented in
+`artifacts/api-server/src/routes/recruiter.ts` and is mounted only when
+`RECRUITER_LIVE_ENABLED` is enabled. All recruiter job reads and mutations
+resolve the active company from the authenticated user's active membership;
+clients cannot assign a `companyId` or creator identity. The public
+`GET /api/jobs` and `GET /api/jobs/:id` routes remain published-only candidate
+discovery/detail APIs.
+
+### Endpoints
+
+| Method and path | Behavior |
+| --- | --- |
+| `GET /api/recruiter/jobs` | Paginated active-company jobs; supports `page`, `limit`, `status`, and title/department `search`. |
+| `POST /api/recruiter/jobs` | Creates a company-owned draft at version `1`. |
+| `GET /api/recruiter/jobs/:jobId` | Returns an authorized company's job, including status and version. |
+| `PUT /api/recruiter/jobs/:jobId` | Updates job fields; requires `expectedVersion`. Status and ownership fields are not accepted. |
+| `POST /api/recruiter/jobs/:jobId/publish` | Validates and publishes a draft. |
+| `POST /api/recruiter/jobs/:jobId/unpublish` | Returns a published job to draft. |
+| `POST /api/recruiter/jobs/:jobId/close` | Closes a published job. |
+| `POST /api/recruiter/jobs/:jobId/reopen` | Explicitly reopens a closed job after publication validation. |
+| `GET /api/jobs/:jobId/screening-questions` | Returns the authorized job's persisted screening questions in display order. |
+| `POST /api/jobs/:jobId/screening-questions` | Adds a bulk question set; may include `expectedVersion`. |
+| `PUT /api/jobs/:jobId/screening-questions` | Replaces, edits, removes, and reorders a question set atomically; may include `expectedVersion`. |
+| `DELETE /api/jobs/:jobId/screening-questions/:questionId` | Deletes a question after verifying the job's company authorization. |
+
+Job and question operations use the existing recruiter error envelope:
+`{ "error": { "code", "message", "details" } }`. Stale versions return `409`
+with `JOB_STALE`; invalid status changes return `409` with
+`JOB_INVALID_TRANSITION`; publication failures return `422` with
+`JOB_PUBLICATION_INVALID` and a field-keyed `errors` list. Unauthorized or
+cross-company job IDs return `404`.
+
+### Schema and migration
+
+Migration `lib/db/drizzle/0006_mysterious_surge.sql` adds the positive integer
+`jobs.version` column, defaulting existing and new rows to `1`, plus a
+`jobs_version_positive` database check. It also adds nullable
+`jobs.closed_at`; the existing `jobs.posted_at` field records the current
+publication time. The existing company foreign key remains the ownership
+source, and the existing screening-question table remains independent from
+AI-generated interview questions. Its foreign key cascades question deletion
+when a job is deleted.
+
+### Versioning and status policy
+
+Updates require the version read by the client. A changed update atomically
+checks the expected version and increments it; stale writes return `409`.
+Unchanged job updates return the current job without incrementing. Question
+create/update/delete/reorder operations also increment the parent job version
+in the same transaction. Screening-question replacement updates persisted
+records in place when IDs are supplied, removes omitted records, and accepts a
+reordered `order`; bulk replacement and creation are transactional. Choice
+questions require at least two unique, non-empty options, while other question
+types reject options.
+
+The centralized transition service permits `draft -> published` only after
+validation, `published -> draft` through unpublish, `published -> closed`,
+and `closed -> published` only through the explicit reopen operation.
+Publishing and reopening set `posted_at`, clear `closed_at`, and increment the
+version. Unpublishing clears both timestamps; closing sets `closed_at`.
+General job updates cannot set status. The existing `paused` enum value is
+preserved for compatibility but no new pause transition is exposed. Candidate
+application submission continues to require `published`; closing does not
+reject or otherwise alter existing applications.
+
+Publication validation is reusable and reports missing/blank title or
+description, invalid company association, absent employment/workplace type,
+missing onsite/hybrid location, and malformed screening questions/options.
+The company association is additionally enforced by the existing database
+foreign key and active-company authorization.
+
+### Tests, verification, and frontend integration
+
+`artifacts/api-server/src/recruiter-jobs.test.ts` covers initial version,
+changed and unchanged updates, stale update rejection, invalid publication,
+publish/close/reopen, and rejected closed-to-publish transitions.
+`artifacts/api-server/src/recruiter-screening-questions.test.ts` covers
+question persistence, ordering/replacement/deletion, invalid configurations,
+transaction rollback, and tenant authorization.
+
+Verification:
+
+```text
+pnpm run typecheck:libs
+pnpm --filter @workspace/api-zod exec tsc --noEmit -p tsconfig.json
+pnpm --filter @workspace/api-server typecheck
+pnpm --filter @workspace/api-server test
+```
+
+The backend tests pass (101 tests) and API Zod/API server typechecks pass. The
+migration was generated but not applied to a live database; deployers must
+apply pending migrations before enabling recruiter job authoring. The
+recruiter frontend remains fixture/local-state based and needs to call the
+endpoints above, persist `expectedVersion`, handle `409` conflicts and
+structured `422` errors, and reload drafts and screening questions from the
+server. No frontend files were changed.

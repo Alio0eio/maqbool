@@ -10,14 +10,14 @@ notifications, activity, analytics, company/team settings, and billing.
 
 The recruiter UI is currently a mock prototype: recruiter pages import fixture
 arrays or keep business data in component state; there are no recruiter API
-calls under `artifacts\maqbool\src\pages\recruiter`. The backend currently
-mounts only health, auth, candidate, and jobs routers
-(`artifacts\api-server\src\routes\index.ts:1–14`). In particular, existing
+calls under `artifacts\maqbool\src\pages\recruiter`. The root API mounts health,
+auth, candidate, public-jobs, company-registration, and conditionally the
+recruiter router (`artifacts\api-server\src\routes\index.ts`). In particular, existing
 `GET /api/jobs` is a public, **published-only** candidate-discovery endpoint
 (`artifacts\api-server\src\routes\jobs.ts:45–152`), not a recruiter job
 management API.
 
-### Implementation assessment (2026-11-30)
+### Implementation assessment (2026-12-09)
 
 - **Phase 0 — Complete.** Phase 0 contracts, recruiter tenancy decisions,
   the feature flag, Zod schemas, and contract tests are implemented.
@@ -27,9 +27,13 @@ management API.
   implemented behind `RECRUITER_LIVE_ENABLED`. Company registration creates
   the initial active owner membership; the separate approval workflow
   described in the original provisioning text is not currently implemented.
-- **Phase 2 — Not implemented.** No recruiter job-authoring or recruiter
-  job-management API is mounted. The recruiter jobs and wizard pages remain
-  fixture/local-state workflows.
+- **Phase 2 — Backend slice implemented; frontend integration outstanding.**
+  Company-scoped recruiter job list/detail/create/update and explicit
+  publish/unpublish/close/reopen endpoints are mounted behind
+  `RECRUITER_LIVE_ENABLED`. Job versions and optimistic update checks are
+  persisted. Screening-question persistence and tenant checks existed already;
+  question mutations now participate in job versioning. The recruiter jobs
+  and wizard pages remain fixture/local-state workflows.
 - **Phase 3 — Not implemented.** No recruiter applicant, candidate,
   comparison, bulk-transition, or pipeline API is implemented.
 - **Phase 4 — Not implemented.** Interview question, feedback, decision,
@@ -43,13 +47,15 @@ management API.
 - **Phase 8 — Not started.** Recruiter fixture retirement, tenant-isolation
   E2E, cutover, and operational rollout remain outstanding.
 
-Verified on 2026-11-30: the API server suite passed 93 tests, including
-recruiter company registration and membership authorization coverage.
+Verified on 2026-12-09: the API server suite passed 101 tests, including job
+versioning, stale updates, publication validation, status transitions,
+screening-question persistence, and recruiter membership authorization.
 
-The database already provides the beginnings of the domain—users, companies,
-company memberships, jobs, candidate profiles, applications, and interviews—
-in `lib\db\src\schema\core.ts:19–237`, but no recruiter route currently uses
-these entities. Existing integration architecture, cookie-auth behavior,
+The database provides users, companies, company memberships, jobs, screening
+questions, candidate profiles, applications, and interviews in
+`lib\db\src\schema\core.ts`. Recruiter routes now use the company/job/question
+entities for Phase 2; later phase entities remain unimplemented. Existing
+integration architecture, cookie-auth behavior,
 error handling, query patterns, and package execution guidance are documented
 in `BACKEND_FRONTEND_INTEGRATION_PLAN.md` (particularly “Target Architecture,”
 “Suggested Frontend Modules,” and “Known Follow-up Backend Work”). The latter
@@ -68,9 +74,10 @@ cross-company application history, or reveal that another company has reviewed
 the candidate. Sourced leads and the current mock "Add Candidate" workflow are
 out of scope for this plan unless a later product decision changes this rule.
 
-**Constraints:** Planning only. Do not pause or imply that missing recruiter
-endpoints already exist. Do not ship recruiter mutations that only update
-component state or silently substitute fixtures after an API failure.
+**Constraints:** Do not imply that missing recruiter endpoints already exist.
+Do not ship recruiter mutations that only update component state or silently
+substitute fixtures after an API failure. The Phase 2 backend endpoints do not
+yet connect the recruiter UI to persisted data.
 
 ## 2. Complete recruiter flow and screen inventory
 
@@ -82,8 +89,8 @@ treated as opaque server resource IDs and verified by the API.
 | Route / screen | Current behavior and source | Backend-backed target |
 | --- | --- | --- |
 | `/recruiter/dashboard` — `pages\recruiter\dashboard.tsx` | `MOCK_STATS`, `MOCK_JOBS`, `MOCK_ACTIVITY`, and `MOCK_CANDIDATES` drive KPIs, recent jobs, trends, and activity. | Company-scoped summary, job counts, application funnel, workload, recent activity, and recent jobs; links resolve to tenant-visible records. |
-| `/recruiter/jobs` — `pages\recruiter\jobs.tsx` | `MOCK_JOBS`; local search, status tab, and location-type filters; local status and applicant totals. | Paginated company job list with server counts, search/filter/order, status changes, and applicant totals. |
-| `/recruiter/jobs/new/:step` — `pages\recruiter\create-job.tsx` | Multi-step `react-hook-form` wizard. Form fields live in component state; skills and screening questions are local arrays seeded from `SCREENING_QUESTIONS`; publish/cancel navigate locally. `AppShell` deliberately avoids remounting this wizard between step URLs (`components\layout\app-shell.tsx`, `WIZARD_STEP_ROUTES`). | Create and persist a draft, autosave step changes, publish only after validation, resume editing by job ID, and preserve draft across reload/navigation. Screening questions require a new persisted model. |
+| `/recruiter/jobs` — `pages\recruiter\jobs.tsx` | `MOCK_JOBS`; local search, status tab, and location-type filters; local status and applicant totals. | Backend available: paginated company-scoped job list with status/search filters. Frontend still needs server integration and applicant totals. |
+| `/recruiter/jobs/new/:step` — `pages\recruiter\create-job.tsx` | Multi-step `react-hook-form` wizard. Form fields live in component state; skills and screening questions are local arrays seeded from `SCREENING_QUESTIONS`; publish/cancel navigate locally. `AppShell` deliberately avoids remounting this wizard between step URLs (`components\layout\app-shell.tsx`, `WIZARD_STEP_ROUTES`). | Backend available: create/update drafts, retrieve jobs, persist screening questions, and guarded publication. Frontend still needs autosave, reload recovery, API error/conflict handling, and status actions. |
 | `/recruiter/jobs/:id/applicants` — `pages\recruiter\job-applicants.tsx` | Joins `MOCK_APPLICATIONS`, `MOCK_JOBS`, and `MOCK_CANDIDATES` in memory; stage and search filters plus selected candidates are local. Links to candidate, invite, compare, and bulk routes. | Tenant-checked job and paginated applications with candidate summary, stage/status, scores, and permitted actions. |
 | `/recruiter/jobs/:id/applicants/bulk` — `pages\recruiter\bulk-selection.tsx` | Local selection/action state. “Advance,” “reject,” “invite,” and “message” update only the fixture-derived list/show a timeout confirmation; rejection uses shared `ConfirmAction`. | Validated bulk stage/status transitions and invitation/message jobs. Return per-application results; no false success on partial failure. |
 | `/recruiter/jobs/:id/applicants/compare` — `pages\recruiter\candidate-comparison.tsx` | Joins fixture candidates/apps, computes display criteria locally, and keeps “invited” state in a local `Set`. | Load only this job’s authorized applicants; comparison criteria must be explicitly classified as user-provided or separately computed, not presented as persisted/AI facts without provenance. Invite action calls interview invitation API. |
@@ -144,7 +151,7 @@ mapping; this table specifies the service ownership and cross-screen reuse:
 | Recruiter shell company identity, current workspace, global search | `GET /api/recruiter/context`; `GET /api/recruiter/search?q=...&types=jobs,candidates,interviews`; return only resources visible to the active company. |
 | Dashboard, reports, activity, notifications | `GET /api/recruiter/dashboard`; `GET /api/recruiter/reports?...`; `GET /api/recruiter/activity?...`; `GET /api/recruiter/notifications?...`; `PATCH /api/recruiter/notifications/:id`; `POST /api/recruiter/notifications/read-all`. |
 | Company settings/team | `GET/PATCH /api/recruiter/company`; `GET /api/recruiter/team`; `POST /api/recruiter/invitations`; `POST /api/recruiter/invitations/:token/accept`; `PATCH /api/recruiter/team/:memberId`; `DELETE /api/recruiter/team/:memberId`. |
-| Jobs and wizard | `GET/POST /api/recruiter/jobs`; `GET/PATCH/DELETE /api/recruiter/jobs/:jobId`; `POST /api/recruiter/jobs/:jobId/publish`; `POST /api/recruiter/jobs/:jobId/close`; draft autosave through `PATCH`. |
+| Jobs and wizard | Implemented: `GET/POST /api/recruiter/jobs`; `GET/PUT /api/recruiter/jobs/:jobId` with `expectedVersion`; `POST /api/recruiter/jobs/:jobId/{publish,unpublish,close,reopen}`. Screening questions use the existing `GET/POST/PUT/DELETE /api/jobs/:jobId/screening-questions` resource paths, with the question ID on delete. Frontend draft autosave remains outstanding. |
 | Applicants, candidate list/profile, comparison, pipeline | `GET /api/recruiter/jobs/:jobId/applications`; `GET /api/recruiter/applications/:applicationId`; `PATCH /api/recruiter/applications/:applicationId`; `POST /api/recruiter/applications/bulk`; `GET /api/recruiter/candidates` (application-derived company directory); `GET /api/recruiter/candidates/:candidateId` (authorized only through this company's applications); `GET /api/recruiter/jobs/:jobId/comparison?applicationIds=...`; `GET /api/recruiter/pipeline?...`. |
 | Interviews and completion monitoring | `GET/POST /api/recruiter/interviews`; `GET/PATCH /api/recruiter/interviews/:interviewId`; `POST /api/recruiter/interviews/:interviewId/invitations`; `GET/PUT /api/recruiter/interviews/:interviewId/questions`; `GET/POST /api/recruiter/interviews/:interviewId/feedback`; `POST /api/recruiter/interviews/:interviewId/decision`; `POST /api/recruiter/interviews/:interviewId/reminders`; invitation deadline updates via a scoped `PATCH`. |
 | Offers/final decisions | `GET/POST /api/recruiter/offers`; `GET/PATCH /api/recruiter/offers/:offerId`; `POST /api/recruiter/offers/:offerId/withdraw`; candidate response endpoint authenticated as candidate; decision endpoint always binds to a tenant-checked application. |
@@ -236,13 +243,19 @@ route parameter; never trust a client-supplied ID without membership check.
 
 **Jobs and application management**
 
-- `GET/POST /api/recruiter/jobs`; `GET/PATCH/DELETE
-  /api/recruiter/jobs/:jobId`; publish/close/reopen endpoints.
+- Implemented: `GET/POST /api/recruiter/jobs`; `GET/PUT
+  /api/recruiter/jobs/:jobId`; `POST /publish`, `/unpublish`, `/close`, and
+  `/reopen` actions scoped under `/api/recruiter/jobs/:jobId`.
+- Implemented screening question operations at
+  `/api/jobs/:jobId/screening-questions` (GET/POST/PUT) and
+  `/api/jobs/:jobId/screening-questions/:questionId` (DELETE).
 - Job payload maps existing fields (`title`, `department`, `location`,
   `locationType`, `type`, salary/currency, description, requirements,
-  responsibilities, benefits, skills, experience level, closing date) and
-  validated screening questions. `companyId`, `status`, `postedAt`, `viewCount`,
-  and creator must be server-owned or transition-controlled.
+  responsibilities, benefits, skills, experience level, closing date).
+  Screening questions remain in their separate persisted table.
+  `companyId`, `status`, `postedAt`, `viewCount`, and creator must be
+  server-owned or transition-controlled. The API derives ownership from
+  `companyId` and does not add a separate creator column.
 - `GET /api/recruiter/jobs/:jobId/applications` supports stage/status,
   search, pagination, sort, and safe candidate summary; detail includes
   candidate profile fields the recruiter is authorized to see, application
@@ -653,19 +666,23 @@ team; company settings persist.
 
 ### Phase 2 — Job authoring and management
 
-**Status: Not started.**
+**Status: Backend authoring and lifecycle APIs implemented; recruiter UI integration remains.**
 
-1. Add job creator/version and screening question persistence; define
-   publication validation and status transitions.
-2. Implement company-scoped list/detail/create/update/publish/close APIs and
-   route tests; preserve public candidate job visibility rules.
-3. Wire job list and create/edit wizard; persist drafts before navigating
+1. [x] Add job version tracking; enforce optimistic concurrency for job edits.
+2. [x] Reuse persisted screening questions; validate question options and
+   ordering, and include question changes in job version increments.
+3. [x] Add reusable publication validation and explicit status transitions.
+4. [x] Implement company-scoped list/detail/create/update/publish/unpublish/
+   close/reopen APIs and route tests; public candidate job visibility remains
+   published-only.
+5. [ ] Wire job list and create/edit wizard; persist drafts before navigating
    between `:step` routes and after refresh.
-4. Replace shell search and command-palette job results; add pagination,
+6. [ ] Replace shell search and command-palette job results; add pagination,
    query URL state, conflict recovery, and no-fixture states.
 
-**Exit:** job create/edit/publish/close persists, reload reflects server state,
-and tenant A cannot see or mutate tenant B jobs.
+**Exit:** backend create/edit/publish/close persists and tenant authorization
+is enforced. Full phase exit remains pending frontend wiring, reload recovery,
+and tenant-isolation UI verification.
 
 ### Phase 3 — Applications, candidates, and pipeline
 
