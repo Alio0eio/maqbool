@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { Router, type IRouter } from "express";
-import { and, asc, eq, gt, isNull, notInArray } from "drizzle-orm";
+import { and, asc, desc, eq, gt, ilike, isNull, notInArray, or, sql } from "drizzle-orm";
 import {
   companies,
   companyInvitations,
@@ -14,7 +14,11 @@ import {
   recruiterActiveCompanySchema,
   recruiterCompanyUpdateSchema,
   recruiterInvitationCreateSchema,
+  recruiterJobCreateSchema,
+  recruiterJobListQuerySchema,
   recruiterJobParamsSchema,
+  recruiterJobTransitionSchema,
+  recruiterJobUpdateSchema,
   recruiterScreeningQuestionsCreateSchema,
   recruiterScreeningQuestionsReplaceSchema,
   recruiterTeamMemberUpdateSchema,
@@ -23,6 +27,7 @@ import {
   type RecruiterTenantRole,
 } from "../../../../lib/api-zod/src/recruiter";
 import { authenticate } from "../middlewares/auth";
+import { getJobTransition, validateJobForPublication, type JobTransitionAction } from "../services/job-workflow";
 
 type HttpError = Error & { statusCode: number; code?: string; details?: unknown };
 
@@ -111,7 +116,7 @@ export function createRecruiterRouter(database: typeof db = db): IRouter {
     requireCapability(active.role, "jobs.manage");
 
     const [job] = await database
-      .select({ id: jobs.id })
+      .select({ id: jobs.id, version: jobs.version })
       .from(jobs)
       .where(and(eq(jobs.id, jobId), eq(jobs.companyId, active.companyId)))
       .limit(1);
@@ -119,6 +124,244 @@ export function createRecruiterRouter(database: typeof db = db): IRouter {
       throw createHttpError("Job not found", 404, "JOB_NOT_FOUND");
     }
     return job;
+  }
+
+  function serializeJob(job: typeof jobs.$inferSelect) {
+    return {
+      ...job,
+      postedAt: job.postedAt?.toISOString() ?? null,
+      closedAt: job.closedAt?.toISOString() ?? null,
+      createdAt: job.createdAt.toISOString(),
+      updatedAt: job.updatedAt.toISOString(),
+    };
+  }
+
+  async function getCompanyScopedJob(req: RecruiterRequest, jobId: number) {
+    await getAuthorizedJob(req, jobId);
+    const [job] = await database
+      .select()
+      .from(jobs)
+      .where(eq(jobs.id, jobId))
+      .limit(1);
+    if (!job) throw createHttpError("Job not found", 404, "JOB_NOT_FOUND");
+    return job;
+  }
+
+  router.get("/recruiter/jobs", async (req, res, next) => {
+    try {
+      const parsed = recruiterJobListQuerySchema.safeParse(req.query);
+      if (!parsed.success) {
+        next(createHttpError("Invalid job query", 400, "VALIDATION_ERROR", parsed.error.flatten()));
+        return;
+      }
+      const { active } = await getActiveMembership(req);
+      if (!active) throw createHttpError("No active company membership", 404, "NO_ACTIVE_COMPANY");
+      requireCapability(active.role, "jobs.manage");
+
+      const filters = [eq(jobs.companyId, active.companyId)];
+      if (parsed.data.status) filters.push(eq(jobs.status, parsed.data.status));
+      if (parsed.data.search) {
+        const pattern = `%${parsed.data.search}%`;
+        filters.push(or(ilike(jobs.title, pattern), ilike(jobs.department, pattern))!);
+      }
+      const where = and(...filters);
+      const [{ count }] = await database
+        .select({ count: sql<number>`count(*)` })
+        .from(jobs)
+        .where(where);
+      const items = await database
+        .select()
+        .from(jobs)
+        .where(where)
+        .orderBy(desc(jobs.updatedAt), desc(jobs.id))
+        .limit(parsed.data.limit)
+        .offset((parsed.data.page - 1) * parsed.data.limit);
+      const total = Number(count);
+      res.json({
+        jobs: items.map(serializeJob),
+        pagination: {
+          page: parsed.data.page,
+          limit: parsed.data.limit,
+          total,
+          totalPages: total === 0 ? 0 : Math.ceil(total / parsed.data.limit),
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post("/recruiter/jobs", async (req, res, next) => {
+    try {
+      const parsed = recruiterJobCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        next(createHttpError("Invalid job data", 400, "VALIDATION_ERROR", parsed.error.flatten()));
+        return;
+      }
+      const { active } = await getActiveMembership(req);
+      if (!active) throw createHttpError("No active company membership", 404, "NO_ACTIVE_COMPANY");
+      requireCapability(active.role, "jobs.manage");
+      const now = new Date();
+      const [job] = await database
+        .insert(jobs)
+        .values({
+          ...parsed.data,
+          companyId: active.companyId,
+          status: "draft",
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+      if (!job) throw createHttpError("Job could not be created", 500, "JOB_CREATE_FAILED");
+      res.status(201).json(serializeJob(job));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get("/recruiter/jobs/:jobId", async (req, res, next) => {
+    try {
+      const parsed = recruiterJobParamsSchema.safeParse(req.params);
+      if (!parsed.success) {
+        next(createHttpError("Invalid job ID", 400, "VALIDATION_ERROR", parsed.error.flatten()));
+        return;
+      }
+      const job = await getCompanyScopedJob(req, parsed.data.jobId);
+      res.json(serializeJob(job));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.put("/recruiter/jobs/:jobId", async (req, res, next) => {
+    try {
+      const parsedParams = recruiterJobParamsSchema.safeParse(req.params);
+      const parsedBody = recruiterJobUpdateSchema.safeParse(req.body);
+      if (!parsedParams.success || !parsedBody.success) {
+        next(createHttpError("Invalid job update", 400, "VALIDATION_ERROR", {
+          ...(parsedParams.success ? {} : { params: parsedParams.error.flatten() }),
+          ...(parsedBody.success ? {} : { body: parsedBody.error.flatten() }),
+        }));
+        return;
+      }
+      const job = await getCompanyScopedJob(req, parsedParams.data.jobId);
+      if (job.version !== parsedBody.data.expectedVersion) {
+        throw createHttpError("Job changed before this update.", 409, "JOB_STALE", {
+          currentVersion: job.version,
+        });
+      }
+
+      const { expectedVersion, ...changes } = parsedBody.data;
+      const changed = Object.entries(changes).some(([key, value]) => {
+        const current = job[key as keyof typeof job];
+        return JSON.stringify(current ?? null) !== JSON.stringify(value ?? null);
+      });
+      if (!changed) {
+        res.json(serializeJob(job));
+        return;
+      }
+      const [updated] = await database
+        .update(jobs)
+        .set({ ...changes, version: sql`${jobs.version} + 1`, updatedAt: new Date() })
+        .where(and(
+          eq(jobs.id, job.id),
+          eq(jobs.companyId, job.companyId),
+          eq(jobs.version, expectedVersion),
+        ))
+        .returning();
+      if (!updated) {
+        throw createHttpError("Job changed before this update.", 409, "JOB_STALE");
+      }
+      res.json(serializeJob(updated));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  async function transitionJob(
+    req: RecruiterRequest,
+    jobId: number,
+    action: JobTransitionAction,
+    expectedVersion: number,
+  ) {
+    const job = await getCompanyScopedJob(req, jobId);
+    const nextStatus = getJobTransition(job.status, action);
+    if (!nextStatus) {
+      throw createHttpError("Invalid job status transition.", 409, "JOB_INVALID_TRANSITION", {
+        status: job.status,
+        action,
+      });
+    }
+    if (job.version !== expectedVersion) {
+      throw createHttpError("Job changed before this update.", 409, "JOB_STALE", {
+        currentVersion: job.version,
+      });
+    }
+    if (action === "publish" || action === "reopen") {
+      const questions = await database
+        .select()
+        .from(jobScreeningQuestions)
+        .where(eq(jobScreeningQuestions.jobId, jobId));
+      const validationErrors = validateJobForPublication(job, true, questions);
+      if (validationErrors.length > 0) {
+        throw createHttpError("Job is not ready for publication.", 422, "JOB_PUBLICATION_INVALID", {
+          errors: validationErrors,
+        });
+      }
+    }
+
+    const now = new Date();
+    const [updated] = await database
+      .update(jobs)
+      .set({
+        status: nextStatus,
+        version: sql`${jobs.version} + 1`,
+        updatedAt: now,
+        ...(action === "publish" || action === "reopen" ? { postedAt: now, closedAt: null } : {}),
+        ...(action === "unpublish" ? { postedAt: null, closedAt: null } : {}),
+        ...(action === "close" ? { closedAt: now } : {}),
+      })
+      .where(and(
+        eq(jobs.id, jobId),
+        eq(jobs.companyId, job.companyId),
+        eq(jobs.status, job.status),
+        eq(jobs.version, expectedVersion),
+      ))
+      .returning();
+    if (!updated) {
+      throw createHttpError("Job changed before this update.", 409, "JOB_STALE");
+    }
+    return serializeJob(updated);
+  }
+
+  for (const [action, path] of [
+    ["publish", "publish"],
+    ["unpublish", "unpublish"],
+    ["close", "close"],
+    ["reopen", "reopen"],
+  ] as const) {
+    router.post(`/recruiter/jobs/:jobId/${path}`, async (req, res, next) => {
+      try {
+        const parsedParams = recruiterJobParamsSchema.safeParse(req.params);
+        const parsedBody = recruiterJobTransitionSchema.safeParse(req.body);
+        if (!parsedParams.success || !parsedBody.success) {
+          next(createHttpError("Invalid job transition", 400, "VALIDATION_ERROR", {
+            ...(parsedParams.success ? {} : { params: parsedParams.error.flatten() }),
+            ...(parsedBody.success ? {} : { body: parsedBody.error.flatten() }),
+          }));
+          return;
+        }
+        res.json(await transitionJob(
+          req,
+          parsedParams.data.jobId,
+          action,
+          parsedBody.data.expectedVersion,
+        ));
+      } catch (error) {
+        next(error);
+      }
+    });
   }
 
   function serializeScreeningQuestion(question: typeof jobScreeningQuestions.$inferSelect) {
@@ -142,6 +385,28 @@ export function createRecruiterRouter(database: typeof db = db): IRouter {
       .where(eq(jobScreeningQuestions.jobId, jobId))
       .orderBy(asc(jobScreeningQuestions.displayOrder), asc(jobScreeningQuestions.id));
     return questions.map(serializeScreeningQuestion);
+  }
+
+  async function bumpJobVersion(
+    transaction: Parameters<Parameters<typeof database.transaction>[0]>[0],
+    jobId: number,
+    expectedVersion?: number,
+  ) {
+    const condition = expectedVersion === undefined
+      ? eq(jobs.id, jobId)
+      : and(eq(jobs.id, jobId), eq(jobs.version, expectedVersion));
+    const update = transaction
+      .update(jobs)
+      .set({ version: sql`${jobs.version} + 1`, updatedAt: new Date() })
+      .where(condition);
+    if (expectedVersion !== undefined) {
+      const [updated] = await update.returning({ version: jobs.version });
+      if (!updated) {
+        throw createHttpError("Job changed before this update.", 409, "JOB_STALE");
+      }
+    } else {
+      await update;
+    }
   }
 
   router.get("/jobs/:jobId/screening-questions", async (req, res, next) => {
@@ -181,6 +446,7 @@ export function createRecruiterRouter(database: typeof db = db): IRouter {
         if (parsedBody.data.questions.some((question) => existingOrders.has(question.order))) {
           throw createHttpError("Screening question order already exists", 409, "QUESTION_ORDER_CONFLICT");
         }
+        await bumpJobVersion(transaction, parsedParams.data.jobId, parsedBody.data.expectedVersion);
         await transaction.insert(jobScreeningQuestions).values(
           parsedBody.data.questions.map((question) => ({
             jobId: parsedParams.data.jobId,
@@ -213,9 +479,17 @@ export function createRecruiterRouter(database: typeof db = db): IRouter {
         return;
       }
 
-      await getAuthorizedJob(req, parsedParams.data.jobId);
+      const authorizedJob = await getAuthorizedJob(req, parsedParams.data.jobId);
       const { jobId } = parsedParams.data;
       const questions = parsedBody.data.questions;
+      if (
+        parsedBody.data.expectedVersion !== undefined &&
+        parsedBody.data.expectedVersion !== authorizedJob.version
+      ) {
+        throw createHttpError("Job changed before this update.", 409, "JOB_STALE", {
+          currentVersion: authorizedJob.version,
+        });
+      }
       await database.transaction(async (transaction) => {
         const existing = await transaction
           .select()
@@ -226,6 +500,19 @@ export function createRecruiterRouter(database: typeof db = db): IRouter {
         if (submittedIds.some((id) => !existingIds.has(id))) {
           throw createHttpError("Screening question not found", 404, "QUESTION_NOT_FOUND");
         }
+
+        const sameQuestions = existing.length === questions.length &&
+          existing.every((current) => {
+            const submitted = questions.find((question) => question.id === current.id);
+            return submitted !== undefined &&
+              current.question === submitted.question &&
+              current.type === submitted.type &&
+              current.required === submitted.required &&
+              current.displayOrder === submitted.order &&
+              JSON.stringify(current.options) === JSON.stringify(submitted.options ?? []);
+          });
+        if (sameQuestions) return;
+        await bumpJobVersion(transaction, jobId, parsedBody.data.expectedVersion);
 
         if (submittedIds.length === 0) {
           await transaction
@@ -288,13 +575,17 @@ export function createRecruiterRouter(database: typeof db = db): IRouter {
       }
 
       await getAuthorizedJob(req, parsedJob.data.jobId);
-      const [deleted] = await database
-        .delete(jobScreeningQuestions)
-        .where(and(
-          eq(jobScreeningQuestions.id, parsedQuestionId),
-          eq(jobScreeningQuestions.jobId, parsedJob.data.jobId),
-        ))
-        .returning({ id: jobScreeningQuestions.id });
+      const deleted = await database.transaction(async (transaction) => {
+        const [deletedQuestion] = await transaction
+          .delete(jobScreeningQuestions)
+          .where(and(
+            eq(jobScreeningQuestions.id, parsedQuestionId),
+            eq(jobScreeningQuestions.jobId, parsedJob.data.jobId),
+          ))
+          .returning({ id: jobScreeningQuestions.id });
+        if (deletedQuestion) await bumpJobVersion(transaction, parsedJob.data.jobId);
+        return deletedQuestion;
+      });
       if (!deleted) {
         next(createHttpError("Screening question not found", 404, "QUESTION_NOT_FOUND"));
         return;

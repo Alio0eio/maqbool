@@ -208,13 +208,19 @@ export const jobs = pgTable(
     skills: jsonb("skills").$type<string[]>().default([]).notNull(),
     experienceLevel: varchar("experience_level", { length: 100 }),
     status: jobStatusEnum("status").notNull().default("draft"),
+    version: integer("version").notNull().default(1),
     viewCount: integer("view_count").notNull().default(0),
     postedAt: timestamp("posted_at", { withTimezone: true }),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
     closingDate: date("closing_date"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [index("jobs_company_id_idx").on(table.companyId), index("jobs_status_idx").on(table.status)],
+  (table) => [
+    index("jobs_company_id_idx").on(table.companyId),
+    index("jobs_status_idx").on(table.status),
+    check("jobs_version_positive", sql`${table.version} >= 1`),
+  ],
 );
 
 export const jobScreeningQuestions = pgTable(

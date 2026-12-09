@@ -133,6 +133,94 @@ export const recruiterJobParamsSchema = z
   })
   .strict();
 
+const recruiterJobFields = {
+  title: z.string().trim().max(255),
+  department: z.string().trim().max(150).nullable().optional(),
+  location: z.string().trim().max(255),
+  locationType: z.enum(["remote", "hybrid", "onsite"]),
+  type: z.enum(["full_time", "part_time", "contract", "internship"]),
+  salaryMin: z.number().int().min(0).nullable().optional(),
+  salaryMax: z.number().int().min(0).nullable().optional(),
+  salaryCurrency: z.string().trim().regex(/^[A-Z]{3}$/).nullable().optional(),
+  description: z.string().max(20000).nullable().optional(),
+  requirements: z.string().max(20000).nullable().optional(),
+  responsibilities: z.string().max(20000).nullable().optional(),
+  benefits: z.string().max(20000).nullable().optional(),
+  skills: z.array(z.string().trim().min(1).max(100)).max(50).optional(),
+  experienceLevel: z.string().trim().max(100).nullable().optional(),
+  closingDate: z.string().date().nullable().optional(),
+};
+
+export const recruiterJobCreateSchema = z.object(recruiterJobFields).strict().refine(
+  (job) => job.salaryMin == null || job.salaryMax == null || job.salaryMin <= job.salaryMax,
+  { message: "salaryMin must be less than or equal to salaryMax", path: ["salaryMin"] },
+);
+
+export const recruiterJobUpdateSchema = z.object({
+  title: recruiterJobFields.title.optional(),
+  department: recruiterJobFields.department,
+  location: recruiterJobFields.location.optional(),
+  locationType: recruiterJobFields.locationType.optional(),
+  type: recruiterJobFields.type.optional(),
+  salaryMin: recruiterJobFields.salaryMin,
+  salaryMax: recruiterJobFields.salaryMax,
+  salaryCurrency: recruiterJobFields.salaryCurrency,
+  description: recruiterJobFields.description,
+  requirements: recruiterJobFields.requirements,
+  responsibilities: recruiterJobFields.responsibilities,
+  benefits: recruiterJobFields.benefits,
+  skills: recruiterJobFields.skills,
+  experienceLevel: recruiterJobFields.experienceLevel,
+  closingDate: recruiterJobFields.closingDate,
+  expectedVersion: z.number().int().positive(),
+}).strict().refine(
+  (job) => job.salaryMin == null || job.salaryMax == null || job.salaryMin <= job.salaryMax,
+  { message: "salaryMin must be less than or equal to salaryMax", path: ["salaryMin"] },
+).refine(
+    (job) => Object.keys(job).some((key) => key !== "expectedVersion"),
+    { message: "At least one job field is required" },
+);
+
+export const recruiterJobListQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+    status: z.enum(["draft", "published", "closed", "paused"]).optional(),
+    search: z.string().trim().max(200).optional(),
+  })
+  .strict();
+
+export const recruiterJobResponseSchema = z.object({
+  id: z.number().int().positive(),
+  companyId: z.number().int().positive(),
+  title: z.string(),
+  department: z.string().nullable(),
+  location: z.string(),
+  locationType: z.enum(["remote", "hybrid", "onsite"]),
+  type: z.enum(["full_time", "part_time", "contract", "internship"]),
+  salaryMin: z.number().nullable(),
+  salaryMax: z.number().nullable(),
+  salaryCurrency: z.string().nullable(),
+  description: z.string().nullable(),
+  requirements: z.string().nullable(),
+  responsibilities: z.string().nullable(),
+  benefits: z.string().nullable(),
+  skills: z.array(z.string()),
+  experienceLevel: z.string().nullable(),
+  status: z.enum(["draft", "published", "closed", "paused"]),
+  version: z.number().int().positive(),
+  viewCount: z.number().int().nonnegative(),
+  postedAt: z.string().datetime().nullable(),
+  closedAt: z.string().datetime().nullable(),
+  closingDate: z.string().nullable(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+}).strict();
+
+export const recruiterJobTransitionSchema = z
+  .object({ expectedVersion: z.number().int().positive() })
+  .strict();
+
 export const recruiterScreeningQuestionTypeSchema = z.enum([
   "text",
   "single_choice",
@@ -205,6 +293,7 @@ const recruiterScreeningQuestionListSchema = z
 export const recruiterScreeningQuestionsCreateSchema = z
   .object({
     questions: recruiterScreeningQuestionListSchema,
+    expectedVersion: z.number().int().positive().optional(),
   })
   .strict()
   .superRefine((payload, context) => {
@@ -225,7 +314,10 @@ export const recruiterScreeningQuestionsCreateSchema = z
   });
 
 export const recruiterScreeningQuestionsReplaceSchema = z
-  .object({ questions: recruiterScreeningQuestionListSchema })
+  .object({
+    questions: recruiterScreeningQuestionListSchema,
+    expectedVersion: z.number().int().positive().optional(),
+  })
   .strict();
 
 export const recruiterScreeningQuestionResponseSchema = z
@@ -293,6 +385,9 @@ export type RecruiterInvitationAccept = z.infer<typeof recruiterInvitationAccept
 export type RecruiterTeamMemberUpdate = z.infer<typeof recruiterTeamMemberUpdateSchema>;
 export type RecruiterTeamParams = z.infer<typeof recruiterTeamParamsSchema>;
 export type RecruiterJobParams = z.infer<typeof recruiterJobParamsSchema>;
+export type RecruiterJobCreate = z.infer<typeof recruiterJobCreateSchema>;
+export type RecruiterJobUpdate = z.infer<typeof recruiterJobUpdateSchema>;
+export type RecruiterJobListQuery = z.infer<typeof recruiterJobListQuerySchema>;
 export type RecruiterScreeningQuestionType = z.infer<typeof recruiterScreeningQuestionTypeSchema>;
 export type RecruiterScreeningQuestionsCreate = z.infer<typeof recruiterScreeningQuestionsCreateSchema>;
 export type RecruiterScreeningQuestionsReplace = z.infer<typeof recruiterScreeningQuestionsReplaceSchema>;
