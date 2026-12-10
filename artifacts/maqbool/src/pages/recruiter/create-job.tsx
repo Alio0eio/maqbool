@@ -1,8 +1,20 @@
-import { useState } from 'react';
-import { useLocation, useParams } from 'wouter';
+import { useEffect, useRef, useState } from 'react';
+import { useLocation, useParams, useSearch } from 'wouter';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Controller, useForm } from 'react-hook-form';
 import { Check, ChevronRight, ArrowLeft, Plus, X } from 'lucide-react';
-import { SCREENING_QUESTIONS } from '@/lib/mock-data';
+import { ApiError } from '@workspace/api-client-react';
+import type { RecruiterJobCreate, RecruiterScreeningQuestionType } from '@workspace/api-zod/recruiter';
+import {
+  createRecruiterJob,
+  getRecruiterJob,
+  getRecruiterScreeningQuestions,
+  publishRecruiterJob,
+  replaceRecruiterScreeningQuestions,
+  updateRecruiterJob,
+  useRecruiterContext,
+  type RecruiterJob,
+} from '@/lib/recruiter-api';
 import { PageHeader } from '@/components/shared/page-header';
 import { ViewfinderCard } from '@/components/shared/viewfinder-card';
 import { CardContent } from '@workspace/design-system/card';
@@ -32,8 +44,8 @@ interface JobFormValues {
   department: string;
   experienceLevel: string;
   location: string;
-  locationType: string;
-  type: string;
+  locationType: 'remote' | 'hybrid' | 'onsite';
+  type: 'full_time' | 'part_time' | 'contract' | 'internship';
   salaryMin: string;
   salaryMax: string;
   closingDate: string;
@@ -41,6 +53,92 @@ interface JobFormValues {
   requirements: string;
   responsibilities: string;
   benefits: string;
+}
+
+type WizardQuestion = {
+  clientKey: string;
+  templateId?: number;
+  serverId?: number;
+  question: string;
+  type: RecruiterScreeningQuestionType;
+  options: string[];
+  required: boolean;
+};
+
+const SCREENING_QUESTION_TEMPLATES: Array<Omit<WizardQuestion, 'clientKey' | 'serverId'>> = [
+  { templateId: 1, question: 'Do you have experience with B2B enterprise SaaS platforms?', type: 'yes_no', options: [], required: true },
+  { templateId: 2, question: 'Please share a link to your portfolio.', type: 'text', options: [], required: true },
+  { templateId: 3, question: 'How many years of experience do you have with Figma?', type: 'text', options: [], required: false },
+  { templateId: 4, question: 'Are you comfortable working in a hybrid environment (3 days/week in office)?', type: 'yes_no', options: [], required: true },
+  { templateId: 5, question: 'What is your expected salary range?', type: 'text', options: [], required: false },
+];
+
+function getErrorMessage(error: unknown): string {
+  if (error instanceof ApiError || error instanceof Error) return error.message;
+  return 'Please try again.';
+}
+
+function toJobFormValues(job: RecruiterJob): JobFormValues {
+  return {
+    title: job.title,
+    department: job.department ?? '',
+    experienceLevel: job.experienceLevel ?? '',
+    location: job.location,
+    locationType: job.locationType,
+    type: job.type,
+    salaryMin: job.salaryMin == null ? '' : String(job.salaryMin),
+    salaryMax: job.salaryMax == null ? '' : String(job.salaryMax),
+    closingDate: job.closingDate ?? '',
+    description: job.description ?? '',
+    requirements: job.requirements ?? '',
+    responsibilities: job.responsibilities ?? '',
+    benefits: job.benefits ?? '',
+  };
+}
+
+function toJobPayload(form: JobFormValues, skills: string[]): RecruiterJobCreate {
+  const salaryValue = (value: string) => {
+    if (!value.trim()) return null;
+    const salary = Number(value);
+    if (!Number.isSafeInteger(salary) || salary < 0) {
+      throw new Error('Salary values must be non-negative whole numbers.');
+    }
+    return salary;
+  };
+  const salaryMin = salaryValue(form.salaryMin);
+  const salaryMax = salaryValue(form.salaryMax);
+  if (salaryMin !== null && salaryMax !== null && salaryMin > salaryMax) {
+    throw new Error('Maximum salary must be at least the minimum salary.');
+  }
+
+  return {
+    title: form.title.trim(),
+    department: form.department.trim() || null,
+    experienceLevel: form.experienceLevel.trim() || null,
+    location: form.location.trim(),
+    locationType: form.locationType,
+    type: form.type,
+    salaryMin,
+    salaryMax,
+    salaryCurrency: salaryMin !== null || salaryMax !== null ? 'USD' : null,
+    closingDate: form.closingDate || null,
+    description: form.description || null,
+    requirements: form.requirements || null,
+    responsibilities: form.responsibilities || null,
+    benefits: form.benefits || null,
+    skills,
+  };
+}
+
+function toWizardQuestions(questions: Awaited<ReturnType<typeof getRecruiterScreeningQuestions>>): WizardQuestion[] {
+  return questions.map((question) => ({
+    clientKey: `server-${question.id}`,
+    serverId: question.id,
+    question: question.question,
+    type: question.type,
+    options: question.options,
+    required: question.required,
+  }));
 }
 
 // Which fields must pass validation before the wizard allows advancing past
@@ -54,17 +152,49 @@ const STEP_FIELDS: Record<Step, (keyof JobFormValues)[]> = {
 
 export default function CreateJobFlow() {
   const params = useParams<{ step: string }>();
-  const step = (params.step ?? 'basic') as Step;
+  const step = (STEPS.some(({ key }) => key === params.step) ? params.step : 'basic') as Step;
   const [, setLocation] = useLocation();
+  const search = useSearch();
+  const queryClient = useQueryClient();
+  const recruiterContext = useRecruiterContext();
+  const companyId = recruiterContext.data?.activeCompany?.id;
+  const requestedJobId = new URLSearchParams(search).get('jobId');
+  const parsedJobId = requestedJobId === null ? undefined : Number(requestedJobId);
+  const jobId =
+    parsedJobId !== undefined && Number.isSafeInteger(parsedJobId) && parsedJobId > 0
+      ? parsedJobId
+      : undefined;
+  const invalidJobId = requestedJobId !== null && jobId === undefined;
+  const draftQuery = useQuery({
+    queryKey: ['recruiter-job-draft', recruiterContext.data?.user.id, companyId, jobId],
+    queryFn: async ({ signal }) => {
+      if (jobId === undefined) throw new Error('A job ID is required to load this draft.');
+      const [job, screeningQuestions] = await Promise.all([
+        getRecruiterJob(jobId, signal),
+        getRecruiterScreeningQuestions(jobId, signal),
+      ]);
+      return { job, screeningQuestions };
+    },
+    enabled: jobId !== undefined && companyId !== undefined,
+  });
+  const isExistingNonDraft =
+    draftQuery.data !== undefined && draftQuery.data.job.status !== 'draft';
 
   const stepIdx = STEPS.findIndex(s => s.key === step);
   const direction = useStepDirection(stepIdx);
+  const jobVersion = useRef<number | null>(null);
+  const saveInProgress = useRef(false);
+  const publishInProgress = useRef(false);
+  const [hydratedJobId, setHydratedJobId] = useState<number | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isPublishing, setIsPublishing] = useState(false);
 
   const {
     register,
     control,
     trigger,
     watch,
+    reset,
     formState: { errors },
   } = useForm<JobFormValues>({
     mode: 'onBlur',
@@ -76,9 +206,83 @@ export default function CreateJobFlow() {
   });
   const form = watch();
 
-  const [skills, setSkills] = useState(['Figma', 'User Research']);
-  const [questions, setQuestions] = useState(SCREENING_QUESTIONS.slice(0, 3));
-  const remainingQuestions = SCREENING_QUESTIONS.filter(sq => !questions.some(q => q.id === sq.id));
+  const [skills, setSkills] = useState<string[]>([]);
+  const [questions, setQuestions] = useState<WizardQuestion[]>([]);
+  const remainingQuestions = SCREENING_QUESTION_TEMPLATES.filter(
+    (template) => !questions.some(
+      (question) =>
+        question.templateId === template.templateId ||
+        (question.question === template.question && question.type === template.type),
+    ),
+  );
+
+  useEffect(() => {
+    if (!draftQuery.data || jobId === undefined || hydratedJobId === jobId) return;
+    reset(toJobFormValues(draftQuery.data.job));
+    setSkills(draftQuery.data.job.skills);
+    setQuestions(toWizardQuestions(draftQuery.data.screeningQuestions));
+    jobVersion.current = draftQuery.data.job.version;
+    setHydratedJobId(jobId);
+  }, [draftQuery.data, hydratedJobId, jobId, reset]);
+
+  function getStepUrl(nextStep: Step, currentJobId?: number) {
+    return `/recruiter/jobs/new/${nextStep}${currentJobId === undefined ? '' : `?jobId=${currentJobId}`}`;
+  }
+
+  async function saveDraft(): Promise<RecruiterJob> {
+    if (saveInProgress.current) throw new Error('A draft save is already in progress.');
+    saveInProgress.current = true;
+    setIsSaving(true);
+    try {
+      const payload = toJobPayload(form, skills);
+      let savedJob: RecruiterJob;
+      if (jobId === undefined) {
+        savedJob = await createRecruiterJob(payload);
+        jobVersion.current = savedJob.version;
+        reset(toJobFormValues(savedJob));
+        setSkills(savedJob.skills);
+        setHydratedJobId(savedJob.id);
+        setLocation(getStepUrl(step, savedJob.id));
+      } else {
+        let expectedVersion = jobVersion.current;
+        if (expectedVersion === null) {
+          expectedVersion = (await getRecruiterJob(jobId)).version;
+        }
+        savedJob = await updateRecruiterJob(jobId, payload, expectedVersion);
+        jobVersion.current = savedJob.version;
+      }
+
+      const persistedQuestions = await replaceRecruiterScreeningQuestions(
+        savedJob.id,
+        questions.map((question, order) => ({
+          ...(question.serverId === undefined ? {} : { id: question.serverId }),
+          question: question.question,
+          type: question.type,
+          options: question.options,
+          required: question.required,
+          order,
+        })),
+        savedJob.version,
+      );
+      setQuestions(toWizardQuestions(persistedQuestions));
+
+      try {
+        savedJob = await getRecruiterJob(savedJob.id);
+        jobVersion.current = savedJob.version;
+        reset(toJobFormValues(savedJob));
+        setSkills(savedJob.skills);
+      } catch (error) {
+        jobVersion.current = null;
+        throw error;
+      }
+
+      await queryClient.invalidateQueries({ queryKey: ['recruiter-jobs'] });
+      return savedJob;
+    } finally {
+      saveInProgress.current = false;
+      setIsSaving(false);
+    }
+  }
 
   async function next() {
     const fields = STEP_FIELDS[step];
@@ -87,23 +291,105 @@ export default function CreateJobFlow() {
       if (!valid) return;
     }
     const nextStep = STEPS[stepIdx + 1];
-    if (nextStep) setLocation(`/recruiter/jobs/new/${nextStep.key}`);
+    if (!nextStep) return;
+    try {
+      const savedJob = await saveDraft();
+      setLocation(getStepUrl(nextStep.key, savedJob.id));
+    } catch (error) {
+      toast({ title: "Couldn't save draft", description: getErrorMessage(error), variant: 'destructive' });
+    }
   }
-  function prev() {
+
+  async function prev() {
     const prevStep = STEPS[stepIdx - 1];
-    if (prevStep) setLocation(`/recruiter/jobs/new/${prevStep.key}`);
-    else setLocation('/recruiter/jobs');
+    if (!prevStep) {
+      if (jobId === undefined) {
+        setLocation('/recruiter/jobs');
+        return;
+      }
+      try {
+        await saveDraft();
+        setLocation('/recruiter/jobs');
+      } catch (error) {
+        toast({ title: "Couldn't save draft", description: getErrorMessage(error), variant: 'destructive' });
+      }
+      return;
+    }
+
+    try {
+      const savedJob = await saveDraft();
+      setLocation(getStepUrl(prevStep.key, savedJob.id));
+    } catch (error) {
+      toast({ title: "Couldn't save draft", description: getErrorMessage(error), variant: 'destructive' });
+    }
   }
-  function publish() {
-    toast({ title: 'Job published', description: `${form.title || 'Your job'} is now live for candidates.` });
-    setLocation('/recruiter/jobs');
+
+  async function publish() {
+    if (publishInProgress.current) return;
+    publishInProgress.current = true;
+    setIsPublishing(true);
+    try {
+      const basicFields: (keyof JobFormValues)[] = [
+        'title',
+        'location',
+        'salaryMin',
+        'salaryMax',
+        'closingDate',
+      ];
+      if (!(await trigger(basicFields))) {
+        setLocation(getStepUrl('basic', jobId));
+        return;
+      }
+      if (!(await trigger(['description']))) {
+        setLocation(getStepUrl('description', jobId));
+        return;
+      }
+
+      const savedJob = await saveDraft();
+      const completedJob = savedJob.status === 'draft'
+        ? await publishRecruiterJob(savedJob.id, savedJob.version)
+        : savedJob;
+      await queryClient.invalidateQueries({ queryKey: ['recruiter-jobs'] });
+      toast({
+        title: savedJob.status === 'draft' ? 'Job published' : 'Changes saved',
+        description: savedJob.status === 'draft'
+          ? `${completedJob.title} is now live for candidates.`
+          : `${completedJob.title} has been updated.`,
+      });
+      setLocation('/recruiter/jobs');
+    } catch (error) {
+      toast({ title: "Couldn't publish job", description: getErrorMessage(error), variant: 'destructive' });
+    } finally {
+      publishInProgress.current = false;
+      setIsPublishing(false);
+    }
+  }
+
+  if (invalidJobId) {
+    return <p role="alert" className="text-sm text-destructive">This job draft URL has an invalid ID.</p>;
+  }
+  if (
+    jobId !== undefined &&
+    (draftQuery.isPending || (draftQuery.isSuccess && hydratedJobId !== jobId))
+  ) {
+    return <p role="status" className="py-12 text-center text-sm text-muted-foreground">Loading job draft…</p>;
+  }
+  if (jobId !== undefined && draftQuery.isError) {
+    return (
+      <div className="py-12 text-center space-y-3">
+        <p role="alert" className="text-sm text-destructive">
+          Couldn’t load this job draft. {getErrorMessage(draftQuery.error)}
+        </p>
+        <Button variant="outline" onClick={() => void draftQuery.refetch()}>Retry</Button>
+      </div>
+    );
   }
 
   return (
     <div className="max-w-3xl mx-auto pb-12 space-y-8">
       <PageHeader
         sticky
-        title="Create New Job"
+        title={jobId === undefined ? 'Create New Job' : 'Edit Job'}
         eyebrow={`Step ${stepIdx + 1} of ${STEPS.length} · ${STEPS[stepIdx].label}`}
         description={STEPS[stepIdx].desc}
         actions={
@@ -111,6 +397,7 @@ export default function CreateJobFlow() {
             variant="ghost"
             size="icon"
             onClick={prev}
+            disabled={isSaving || isPublishing}
             aria-label={stepIdx === 0 ? 'Cancel' : 'Back'}
           >
             <ArrowLeft className="w-[18px] h-[18px]" />
@@ -121,6 +408,7 @@ export default function CreateJobFlow() {
       <Stepper steps={STEPS} current={stepIdx} />
 
       {/* Step content */}
+      <fieldset disabled={isSaving || isPublishing} className="contents">
       <ViewfinderCard className="overflow-hidden">
         <CardContent className="p-6">
         <StepTransition stepKey={step} direction={direction}>
@@ -242,7 +530,17 @@ export default function CreateJobFlow() {
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="salaryMin">Salary min ($)</Label>
-                <Input id="salaryMin" data-testid="input-salary-min" type="number" {...register('salaryMin')} placeholder="130000" />
+                <Input
+                  id="salaryMin"
+                  data-testid="input-salary-min"
+                  type="number"
+                  {...register('salaryMin', {
+                    validate: (value) => !value || (Number.isSafeInteger(Number(value)) && Number(value) >= 0) || 'Enter a non-negative whole amount.',
+                  })}
+                  placeholder="130000"
+                  className={cn(errors.salaryMin && 'border-destructive focus-visible:border-destructive')}
+                />
+                {errors.salaryMin && <p className="text-xs text-destructive">{errors.salaryMin.message}</p>}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="salaryMax">Salary max ($)</Label>
@@ -251,7 +549,11 @@ export default function CreateJobFlow() {
                   data-testid="input-salary-max"
                   type="number"
                   {...register('salaryMax', {
-                    validate: (v) => !v || !form.salaryMin || Number(v) >= Number(form.salaryMin) || 'Max salary must be at least the minimum.',
+                    validate: (value) =>
+                      !value ||
+                      (Number.isSafeInteger(Number(value)) && Number(value) >= 0 &&
+                        (!form.salaryMin || Number(value) >= Number(form.salaryMin))) ||
+                      'Enter a whole amount at least as large as the minimum.',
                   })}
                   placeholder="170000"
                   className={cn(errors.salaryMax && 'border-destructive focus-visible:border-destructive')}
@@ -324,7 +626,7 @@ export default function CreateJobFlow() {
             </div>
             <div className="space-y-3">
               {questions.map((q, i) => (
-                <div key={q.id} className="p-4 rounded-[10px] border border-border/60 bg-surface-subtle/60">
+                <div key={q.clientKey} className="p-4 rounded-[10px] border border-border/60 bg-surface-subtle/60">
                   <div className="flex items-start gap-3">
                     <span className="w-6 h-6 bg-primary text-primary-foreground rounded-full flex items-center justify-center text-xs font-semibold shrink-0 mt-0.5">{i + 1}</span>
                     <div className="flex-1 min-w-0">
@@ -335,7 +637,8 @@ export default function CreateJobFlow() {
                       </div>
                     </div>
                     <button
-                      onClick={() => setQuestions(qs => qs.filter(x => x.id !== q.id))}
+                      type="button"
+                      onClick={() => setQuestions(qs => qs.filter(x => x.clientKey !== q.clientKey))}
                       className="text-muted-foreground hover:text-destructive p-1 rounded transition-colors shrink-0"
                       aria-label="Remove question"
                     >
@@ -354,7 +657,16 @@ export default function CreateJobFlow() {
               className="w-full border-dashed"
               disabled={remainingQuestions.length === 0}
               onClick={() => {
-                if (remainingQuestions.length) setQuestions(qs => [...qs, remainingQuestions[0]]);
+                const template = remainingQuestions[0];
+                if (template) {
+                  setQuestions((current) => [
+                    ...current,
+                    {
+                      ...template,
+                      clientKey: `template-${template.templateId}`,
+                    },
+                  ]);
+                }
               }}
             >
               <Plus className="w-4 h-4" />
@@ -365,14 +677,22 @@ export default function CreateJobFlow() {
 
         {step === 'publish' && (
           <div className="space-y-6">
-            <h2 className="text-[15px] font-semibold text-foreground tracking-[-0.01em]">Review & publish</h2>
+            <h2 className="text-[15px] font-semibold text-foreground tracking-[-0.01em]">
+              {isExistingNonDraft ? 'Review changes' : 'Review & publish'}
+            </h2>
             <div className="p-4 bg-success/10 border border-success/30 rounded-2xl flex items-start gap-3">
               <span className="w-8 h-8 rounded-full bg-success text-success-foreground flex items-center justify-center shrink-0">
                 <Check className="w-4 h-4" strokeWidth={3} />
               </span>
               <div>
-                <p className="text-[13.5px] font-semibold text-success">Ready to publish</p>
-                <p className="text-[12.5px] text-success/80 mt-0.5">Your job posting is complete. Publishing will make it live and visible to candidates.</p>
+                <p className="text-[13.5px] font-semibold text-success">
+                  {isExistingNonDraft ? 'Ready to save' : 'Ready to publish'}
+                </p>
+                <p className="text-[12.5px] text-success/80 mt-0.5">
+                  {isExistingNonDraft
+                    ? 'Your job changes will be saved without changing its current status.'
+                    : 'Your job posting is complete. Publishing will make it live and visible to candidates.'}
+                </p>
               </div>
             </div>
 
@@ -422,19 +742,21 @@ export default function CreateJobFlow() {
         </StepTransition>
         </CardContent>
       </ViewfinderCard>
+      </fieldset>
 
       {/* Navigation */}
       <div className="flex justify-between">
-        <Button variant="outline" data-testid="btn-back" onClick={prev}>
+        <Button variant="outline" data-testid="btn-back" onClick={() => void prev()} disabled={isSaving || isPublishing}>
           <ArrowLeft className="w-[15px] h-[15px]" /> {stepIdx === 0 ? 'Cancel' : 'Back'}
         </Button>
         {step === 'publish' ? (
-          <Button data-testid="btn-publish" onClick={publish}>
-            <Check className="w-[15px] h-[15px]" /> Publish job
+          <Button data-testid="btn-publish" onClick={() => void publish()} disabled={isSaving || isPublishing}>
+            <Check className="w-[15px] h-[15px]" />
+            {isPublishing ? 'Saving…' : isExistingNonDraft ? 'Save changes' : 'Publish job'}
           </Button>
         ) : (
-          <Button data-testid="btn-next" onClick={next}>
-            Continue <ChevronRight className="w-[15px] h-[15px]" />
+          <Button data-testid="btn-next" onClick={() => void next()} disabled={isSaving || isPublishing}>
+            {isSaving ? 'Saving…' : 'Continue'} <ChevronRight className="w-[15px] h-[15px]" />
           </Button>
         )}
       </div>

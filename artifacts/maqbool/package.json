@@ -12,6 +12,7 @@
   "dependencies": {
     "@tanstack/react-query": "catalog:",
     "@workspace/api-client-react": "workspace:*",
+    "@workspace/api-zod": "workspace:*",
     "@workspace/design-system": "workspace:*",
     "framer-motion": "catalog:",
     "lucide-react": "catalog:",
