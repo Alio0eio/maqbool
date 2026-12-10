@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from "react";
 import { Link } from "wouter";
-import { MOCK_JOBS } from "@/lib/mock-data";
+import { useQuery } from "@tanstack/react-query";
+import { ApiError, type Job } from "@workspace/api-client-react";
+import { getRecruiterJobs, useRecruiterContext } from "@/lib/recruiter-api";
 import { JobCard } from "@/components/shared/job-card";
 import { EmptyState } from "@/components/shared/empty-state";
 import { StaggerGroup, StaggerItem } from "@/components/shared/stagger";
@@ -21,37 +23,86 @@ import {
 import { Search, Plus, Filter, Briefcase } from "lucide-react";
 
 export default function RecruiterJobs() {
+  const recruiterContext = useRecruiterContext();
+  const companyId = recruiterContext.data?.activeCompany?.id;
+  const jobsQuery = useQuery({
+    queryKey: ["recruiter-jobs", recruiterContext.data?.user.id, companyId, { page: 1, limit: 100 }],
+    queryFn: ({ signal }) => getRecruiterJobs({ page: 1, limit: 100 }, signal),
+    enabled: companyId !== undefined,
+  });
   const [searchTerm, setSearchTerm] = useState("");
   const [activeTab, setActiveTab] = useState("all");
   const [locationTypeFilters, setLocationTypeFilters] = useState<string[]>([]);
+  const jobs = jobsQuery.data?.jobs ?? [];
+  const companyName = recruiterContext.data?.activeCompany?.name ?? "";
 
   const locationTypes = useMemo(
-    () => Array.from(new Set(MOCK_JOBS.map(j => j.locationType).filter(Boolean))) as string[],
-    []
+    () => Array.from(new Set(jobs.map((job) => job.locationType))),
+    [jobs]
   );
 
-  const publishedCount = MOCK_JOBS.filter(j => j.status === 'published').length;
-  const draftCount = MOCK_JOBS.filter(j => j.status === 'draft').length;
-
-  const filteredJobs = MOCK_JOBS.filter(job => {
+  const filteredJobs = jobs.filter(job => {
     const matchesSearch = job.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                         job.company.toLowerCase().includes(searchTerm.toLowerCase());
+                         job.location.toLowerCase().includes(searchTerm.toLowerCase());
     const matchesTab = activeTab === "all" || job.status === activeTab;
     const matchesLocationType =
       locationTypeFilters.length === 0 || (job.locationType && locationTypeFilters.includes(job.locationType));
     return matchesSearch && matchesTab && matchesLocationType;
   });
 
+  function toJobCardData(job: NonNullable<typeof jobsQuery.data>["jobs"][number]): Job {
+    return {
+      id: job.id,
+      title: job.title,
+      company: companyName,
+      companyId: job.companyId,
+      location: job.location,
+      locationType: job.locationType,
+      type: job.type,
+      salaryMin: job.salaryMin,
+      salaryMax: job.salaryMax,
+      salaryCurrency: job.salaryCurrency,
+      description: job.description,
+      requirements: job.requirements,
+      responsibilities: job.responsibilities,
+      benefits: job.benefits,
+      skills: job.skills,
+      status: job.status,
+      viewCount: job.viewCount,
+      postedAt: job.postedAt,
+      closingDate: job.closingDate,
+      createdAt: job.createdAt,
+      department: job.department,
+      experienceLevel: job.experienceLevel,
+    };
+  }
+
   const clearFilters = () => {
     setSearchTerm("");
     setLocationTypeFilters([]);
   };
 
+  if (jobsQuery.isPending) {
+    return <p role="status" className="py-12 text-center text-sm text-muted-foreground">Loading jobs…</p>;
+  }
+
+  if (jobsQuery.isError) {
+    const message = jobsQuery.error instanceof ApiError || jobsQuery.error instanceof Error
+      ? jobsQuery.error.message
+      : "Please try again.";
+    return (
+      <div className="py-12 text-center space-y-3">
+        <p role="alert" className="text-sm text-destructive">We couldn’t load recruiter jobs. {message}</p>
+        <Button variant="outline" onClick={() => void jobsQuery.refetch()}>Retry</Button>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
       <PageHeader
         title="Jobs"
-        eyebrow={`${publishedCount} published · ${draftCount} draft${draftCount === 1 ? "" : "s"}`}
+        eyebrow={`${jobsQuery.data.pagination.total} job${jobsQuery.data.pagination.total === 1 ? "" : "s"}`}
         description="Manage your active listings and drafts."
         actions={
           <Link href="/recruiter/jobs/new/basic">
@@ -65,12 +116,15 @@ export default function RecruiterJobs() {
 
       <SummaryStrip
         items={[
-          { label: "Published", value: publishedCount },
-          { label: "Drafts", value: draftCount },
-          { label: "Closed", value: MOCK_JOBS.filter(j => j.status === 'closed').length },
-          { label: "Total applicants", value: MOCK_JOBS.reduce((n, j) => n + (j.applicantCount ?? 0), 0) },
+          { label: "Total jobs", value: jobsQuery.data.pagination.total },
+          { label: "Showing", value: jobs.length },
         ]}
       />
+      {jobsQuery.data.pagination.total > jobs.length && (
+        <p className="text-sm text-muted-foreground" role="status">
+          Showing the first {jobs.length} jobs. Additional pages are not available yet.
+        </p>
+      )}
 
       <div className="flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
@@ -114,10 +168,11 @@ export default function RecruiterJobs() {
 
       <Tabs defaultValue="all" onValueChange={setActiveTab} className="w-full">
         <TabsList className="mb-6">
-          <TabsTrigger value="all">All Jobs ({MOCK_JOBS.length})</TabsTrigger>
-          <TabsTrigger value="published">Published ({publishedCount})</TabsTrigger>
-          <TabsTrigger value="draft">Drafts ({draftCount})</TabsTrigger>
-          <TabsTrigger value="closed">Closed ({MOCK_JOBS.filter(j => j.status === 'closed').length})</TabsTrigger>
+          <TabsTrigger value="all">All Jobs</TabsTrigger>
+          <TabsTrigger value="published">Published</TabsTrigger>
+          <TabsTrigger value="draft">Drafts</TabsTrigger>
+          <TabsTrigger value="closed">Closed</TabsTrigger>
+          <TabsTrigger value="paused">Paused</TabsTrigger>
         </TabsList>
 
         <TabsContent value={activeTab} className="outline-none mt-0">
@@ -125,18 +180,26 @@ export default function RecruiterJobs() {
             <StaggerGroup key={`${activeTab}-${searchTerm}-${locationTypeFilters.join()}`} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {filteredJobs.map(job => (
                 <StaggerItem key={job.id}>
-                  <JobCard job={job} variant="recruiter" />
+                  <JobCard job={toJobCardData(job)} variant="recruiter" />
                 </StaggerItem>
               ))}
             </StaggerGroup>
           ) : (
             <EmptyState
               icon={Briefcase}
-              title="No jobs found"
-              description="Try adjusting your search or filters to find what you're looking for."
-              action={
-                <Button variant="outline" onClick={clearFilters}>Clear search</Button>
+              title={jobs.length === 0 ? "No jobs yet" : "No jobs found"}
+              description={
+                jobs.length === 0
+                  ? "Create your first job to start building your team."
+                  : "Try adjusting your search or filters to find what you're looking for."
               }
+              action={jobs.length === 0 ? (
+                <Link href="/recruiter/jobs/new/basic">
+                  <Button><Plus className="w-4 h-4 mr-2" />Create Job</Button>
+                </Link>
+              ) : (
+                <Button variant="outline" onClick={clearFilters}>Clear filters</Button>
+              )}
             />
           )}
         </TabsContent>

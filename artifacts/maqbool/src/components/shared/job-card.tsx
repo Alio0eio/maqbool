@@ -111,7 +111,7 @@ export function JobCard({
                       </Link>
                     </DropdownMenuItem>
                     <DropdownMenuItem asChild>
-                      <Link href="/recruiter/jobs/new/basic" className="flex items-center gap-2 cursor-pointer">
+                      <Link href={`/recruiter/jobs/new/basic?jobId=${job.id}`} className="flex items-center gap-2 cursor-pointer">
                         <Pencil className="w-4 h-4" /> Edit job
                       </Link>
                     </DropdownMenuItem>
@@ -147,7 +147,7 @@ export function JobCard({
               </span>
             </div>
           )}
-          {isRecruiter && (
+          {isRecruiter && typeof job.applicantCount === "number" && (
             <div className="flex items-center gap-1.5 font-medium text-primary bg-primary/[0.08] px-2.5 py-1 rounded-full">
               <span className="w-1.5 h-1.5 rounded-full bg-primary" />
               {job.applicantCount} applicants
