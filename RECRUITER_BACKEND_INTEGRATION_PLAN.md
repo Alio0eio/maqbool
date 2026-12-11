@@ -9,8 +9,9 @@ candidate records, pipeline actions, interviews, offers, messaging,
 notifications, activity, analytics, company/team settings, and billing.
 
 Most recruiter pages remain a mock prototype and still use fixtures or local
-business state. Recruiter context/company/team flows and, as of Phase 2 item 5,
-the jobs list and job-authoring wizard call the recruiter API. The root API
+business state. Recruiter context/company/team flows, the jobs list and
+job-authoring wizard, and the shell/command-palette job search call the
+recruiter API. The root API
 mounts health, auth, candidate, public-jobs, company-registration, and
 conditionally the recruiter router (`artifacts\api-server\src\routes\index.ts`).
 In particular, existing
@@ -18,7 +19,7 @@ In particular, existing
 (`artifacts\api-server\src\routes\jobs.ts:45–152`), not a recruiter job
 management API.
 
-### Implementation assessment (2026-12-10)
+### Implementation assessment (2026-12-11)
 
 - **Phase 0 — Complete.** Phase 0 contracts, recruiter tenancy decisions,
   the feature flag, Zod schemas, and contract tests are implemented.
@@ -28,15 +29,21 @@ management API.
   implemented behind `RECRUITER_LIVE_ENABLED`. Company registration creates
   the initial active owner membership; the separate approval workflow
   described in the original provisioning text is not currently implemented.
-- **Phase 2 — Backend slice and job-list/draft-wizard integration implemented;
-  remaining UI work is outstanding.** Company-scoped recruiter
+- **Phase 2 — Backend slice and core job UI integration implemented; broader
+  tenant-isolation verification remains.** Company-scoped recruiter
   job list/detail/create/update and explicit
   publish/unpublish/close/reopen endpoints are mounted behind
   `RECRUITER_LIVE_ENABLED`. The recruiter jobs page now loads company-scoped
   jobs from the API, and the create/edit wizard saves versioned drafts and
   screening questions before step navigation; the job ID in the URL restores
-  the draft after refresh. Search/pagination and broader tenant-isolation UI
-  verification remain outstanding.
+  the draft after refresh. Shell and command-palette job results share a
+  debounced, tenant-scoped jobs query with retry/error and no-match states.
+  Recruiter keyword matching covers title, department, location, and skills.
+  Candidate job discovery retains its URL-backed filters and backend
+  pagination, with stale-page correction and distinct no-published-jobs and
+  no-match states. Search interfaces were browser-smoke-tested against a
+  deterministic local API; broader two-tenant isolation UI verification
+  remains outstanding.
 - **Phase 3 — Not implemented.** No recruiter applicant, candidate,
   comparison, bulk-transition, or pipeline API is implemented.
 - **Phase 4 — Not implemented.** Interview question, feedback, decision,
@@ -669,7 +676,7 @@ team; company settings persist.
 
 ### Phase 2 — Job authoring and management
 
-**Status: Backend authoring and lifecycle APIs implemented; job list and draft wizard wired; remaining UI integration is pending.**
+**Status: Backend authoring and lifecycle APIs implemented; job list, draft wizard, and job-search integration wired. Broader tenant-isolation verification remains.**
 
 1. [x] Add job version tracking; enforce optimistic concurrency for job edits.
 2. [x] Reuse persisted screening questions; validate question options and
@@ -680,12 +687,14 @@ team; company settings persist.
    published-only.
 5. [x] Wire job list and create/edit wizard; persist drafts before navigating
    between `:step` routes and after refresh.
-6. [ ] Replace shell search and command-palette job results; add pagination,
-   query URL state, conflict recovery, and no-fixture states.
+6. [x] Replace shell search and command-palette job results with the shared
+   tenant-scoped API query; retain backend pagination and URL-backed search,
+   filter, and sort state; recover stale pages and expose loading, empty,
+   retry/error, and no-fixture states.
 
 **Exit:** backend create/edit/publish/close persists and tenant authorization
-is enforced. Full phase exit remains pending search/pagination work in item 6
-and tenant-isolation UI verification.
+is enforced. Full phase exit remains pending broader two-tenant
+authorization/UI verification.
 
 ### Phase 3 — Applications, candidates, and pipeline
 

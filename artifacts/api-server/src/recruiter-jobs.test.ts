@@ -40,6 +40,16 @@ function getNumericParams(condition: unknown): number[] {
   return chunks.flatMap(getNumericParams);
 }
 
+function getColumnNames(condition: unknown): string[] {
+  if (!condition || typeof condition !== "object") return [];
+  if (Array.isArray(condition)) return condition.flatMap(getColumnNames);
+  const record = condition as Record<string, unknown>;
+  const columnName =
+    typeof record.name === "string" && "table" in record ? [record.name] : [];
+  const chunks = Array.isArray(record.queryChunks) ? record.queryChunks : [];
+  return [...columnName, ...chunks.flatMap(getColumnNames)];
+}
+
 function createDatabase() {
   const company = { id: 10, name: "Company A" };
   const member = {
@@ -50,11 +60,14 @@ function createDatabase() {
     status: "active",
   };
   const state: { jobs: TestJob[]; nextId: number } = { jobs: [], nextId: 100 };
+  const conditions: unknown[] = [];
 
   function select(selection?: Record<string, unknown>) {
     let table: unknown;
     let condition: unknown;
     let order: unknown[] = [];
+    let limitValue: number | undefined;
+    let offsetValue = 0;
     const resolve = () => {
       const params = getNumericParams(condition);
       if (table === companyMembers) return [member].filter(() => params.includes(1));
@@ -73,12 +86,17 @@ function createDatabase() {
     const builder = {
       from(value: unknown) { table = value; return builder; },
       innerJoin() { return builder; },
-      where(value: unknown) { condition = value; return builder; },
+      where(value: unknown) { condition = value; conditions.push(value); return builder; },
       orderBy(...values: unknown[]) { order = values; return builder; },
-      limit: async (count: number) => resolve().slice(0, count),
-      offset: async (offset: number) => resolve().slice(offset),
+      limit(value: number) { limitValue = value; return builder; },
+      offset(value: number) { offsetValue = value; return builder; },
       then: (fulfilled: (value: unknown[]) => unknown, rejected?: (reason: unknown) => unknown) =>
-        Promise.resolve(resolve()).then(fulfilled, rejected),
+        Promise.resolve(
+          resolve().slice(
+            offsetValue,
+            limitValue === undefined ? undefined : offsetValue + limitValue,
+          ),
+        ).then(fulfilled, rejected),
     };
     return builder;
   }
@@ -147,7 +165,7 @@ function createDatabase() {
     transaction: async <T>(callback: (transaction: never) => Promise<T>) =>
       callback(database as never),
   };
-  return { database, state };
+  return { database, state, conditions };
 }
 
 async function createServer() {
@@ -180,6 +198,53 @@ const headers = (token: string) => ({
 });
 
 describe("recruiter job authoring and lifecycle", () => {
+  it("searches recruiter jobs by title, department, location, and skills", async () => {
+    const testServer = await createServer();
+    servers.push(testServer.server);
+    const now = new Date();
+    testServer.state.jobs.push({
+      id: 100,
+      companyId: 10,
+      title: "Platform Engineer",
+      department: "Infrastructure",
+      location: "Remote",
+      locationType: "remote",
+      type: "full_time",
+      salaryMin: null,
+      salaryMax: null,
+      salaryCurrency: null,
+      description: null,
+      requirements: null,
+      responsibilities: null,
+      benefits: null,
+      skills: ["TypeScript"],
+      experienceLevel: null,
+      status: "published",
+      version: 1,
+      viewCount: 0,
+      postedAt: now,
+      closedAt: null,
+      closingDate: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const response = await fetch(`${testServer.url}/recruiter/jobs?search=TypeScript`, {
+      headers: headers(testServer.token),
+    });
+    const responseText = await response.text();
+    const body = JSON.parse(responseText) as { jobs: TestJob[]; pagination: { total: number } };
+
+    assert.equal(response.status, 200, responseText);
+    assert.equal(body.pagination.total, 1);
+    assert.equal(body.jobs[0]?.title, "Platform Engineer");
+    const searchColumns = getColumnNames(testServer.conditions.at(-1));
+    assert.ok(searchColumns.includes("title"));
+    assert.ok(searchColumns.includes("department"));
+    assert.ok(searchColumns.includes("location"));
+    assert.ok(searchColumns.includes("skills"));
+  });
+
   it("creates version 1 jobs, increments only on changed updates, and rejects stale updates", async () => {
     const testServer = await createServer();
     servers.push(testServer.server);

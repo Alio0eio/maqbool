@@ -22,6 +22,7 @@ import {
   DEFAULT_PAGE_SIZE,
   PAGE_SIZES,
   getCandidateJobsEmptyState,
+  getCandidateJobsRecoveryPage,
   getCandidateJobsViewState,
   parseJobQuery,
   serializeJobQuery,
@@ -214,6 +215,22 @@ export default function CandidateJobs() {
   });
   const hasCurrentData = jobsQuery.data !== undefined && !jobsQuery.isPlaceholderData;
 
+  useEffect(() => {
+    if (!hasCurrentData || !jobsQuery.data) return;
+    const recoveryPage = getCandidateJobsRecoveryPage(
+      query.page,
+      jobsQuery.data.pagination.totalPages,
+    );
+    if (recoveryPage === undefined) return;
+    const nextParams = serializeJobQuery(new URLSearchParams(searchString), {
+      ...query,
+      page: recoveryPage,
+    });
+    if (nextParams.toString() !== searchString) {
+      setSearchParams(nextParams, { replace: true });
+    }
+  }, [hasCurrentData, jobsQuery.data, query, searchString, setSearchParams]);
+
   const searchTerm = query.search ?? "";
   const locationTerm = query.location ?? "";
   const companyId = query.companyId ?? "";
@@ -235,7 +252,30 @@ export default function CandidateJobs() {
     maxSalary ||
     skills.trim(),
   );
-  const emptyState = getCandidateJobsEmptyState(hasFilters, jobsQuery.data?.pagination.total ?? 0);
+  const publishedJobsQuery = useQuery({
+    queryKey: [
+      "jobs",
+      { page: 1, limit: 1, sortBy: "postedAt", sortOrder: "desc" },
+    ],
+    queryFn: ({ signal }) =>
+      getCandidateJobs(
+        { page: 1, limit: 1, sortBy: "postedAt", sortOrder: "desc" },
+        signal,
+      ),
+    enabled:
+      issues.length === 0 &&
+      hasFilters &&
+      hasCurrentData &&
+      !jobsQuery.isError &&
+      jobsQuery.data?.pagination.total === 0,
+    retry: 1,
+  });
+  const emptyState = getCandidateJobsEmptyState(
+    hasFilters,
+    jobsQuery.data?.pagination.total ?? 0,
+    hasFilters ? publishedJobsQuery.data?.pagination.total : undefined,
+    publishedJobsQuery.isError,
+  );
 
   const clearFilters = () => {
     if (searchTimer.current !== undefined) clearTimeout(searchTimer.current);
@@ -604,7 +644,25 @@ export default function CandidateJobs() {
               </Button>
             </p>
           )}
-          {viewState === "empty" && emptyState === "no-matches" ? (
+          {viewState === "empty" && emptyState === "checking-availability" ? (
+            <p className="py-12 text-center text-sm text-muted-foreground" role="status">
+              Checking for available published jobs…
+            </p>
+          ) : viewState === "empty" && emptyState === "availability-error" ? (
+            <div className="rounded-2xl border border-destructive/30 bg-destructive/[0.04] p-6 text-center">
+              <p className="text-sm text-destructive" role="alert">
+                We couldn’t check for published jobs. {getApiErrorMessage(publishedJobsQuery.error)}
+              </p>
+              <Button
+                variant="outline"
+                className="mt-4"
+                onClick={() => void publishedJobsQuery.refetch()}
+                disabled={publishedJobsQuery.isFetching}
+              >
+                {publishedJobsQuery.isFetching ? "Retrying…" : "Try again"}
+              </Button>
+            </div>
+          ) : viewState === "empty" && emptyState === "no-matches" ? (
             <EmptyState
               icon={Briefcase}
               title="No jobs match your search"

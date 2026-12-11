@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   RecruiterJobCreate,
@@ -88,6 +89,39 @@ export async function getRecruiterJobs(
     jobs: response.jobs.map((job) => recruiterJobResponseSchema.parse(job)),
     pagination: recruiterListMetaSchema.parse(response.pagination),
   };
+}
+
+export function useRecruiterJobSearch(search: string, enabled: boolean) {
+  const context = useRecruiterContext();
+  const normalizedSearch = search.trim();
+  const [debouncedSearch, setDebouncedSearch] = useState(normalizedSearch);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(normalizedSearch), 250);
+    return () => window.clearTimeout(timer);
+  }, [normalizedSearch]);
+
+  const isDebouncing = normalizedSearch !== debouncedSearch;
+  const pageQuery = { page: 1, limit: 6, search: debouncedSearch };
+  const jobsQuery = useQuery({
+    queryKey: [
+      'recruiter-jobs',
+      context.data?.user.id,
+      context.data?.activeCompany?.id,
+      pageQuery,
+    ],
+    queryFn: ({ signal }) => getRecruiterJobs(pageQuery, signal),
+    enabled:
+      enabled &&
+      !isDebouncing &&
+      Boolean(debouncedSearch) &&
+      context.data?.activeCompany !== null &&
+      context.data?.activeCompany !== undefined,
+    retry: 1,
+    staleTime: 30_000,
+  });
+
+  return { ...jobsQuery, isDebouncing };
 }
 
 export async function getRecruiterJob(jobId: number, signal?: AbortSignal) {
