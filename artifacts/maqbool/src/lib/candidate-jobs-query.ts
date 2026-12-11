@@ -39,7 +39,12 @@ export interface ParsedCandidateJobsQuery {
 export type CandidateJobsViewState =
   "invalid-query" | "loading" | "updating" | "error" | "empty" | "results";
 
-export type CandidateJobsEmptyState = "no-jobs" | "no-matches" | "out-of-range";
+export type CandidateJobsEmptyState =
+  | "no-jobs"
+  | "no-matches"
+  | "out-of-range"
+  | "checking-availability"
+  | "availability-error";
 
 function parseInteger(value: string | undefined): number | undefined {
   if (value === undefined || value.trim() === "") return undefined;
@@ -313,7 +318,20 @@ export function getCandidateJobsViewState(input: {
 export function getCandidateJobsEmptyState(
   hasFilters: boolean,
   total: number,
+  availableTotal?: number,
+  availabilityFailed = false,
 ): CandidateJobsEmptyState {
   if (total > 0) return "out-of-range";
-  return hasFilters ? "no-matches" : "no-jobs";
+  if (!hasFilters || availableTotal === 0) return "no-jobs";
+  if (availabilityFailed) return "availability-error";
+  if (availableTotal === undefined) return "checking-availability";
+  return "no-matches";
+}
+
+export function getCandidateJobsRecoveryPage(
+  requestedPage: number,
+  totalPages: number,
+): number | undefined {
+  if (requestedPage <= Math.max(1, totalPages)) return undefined;
+  return Math.max(1, totalPages);
 }

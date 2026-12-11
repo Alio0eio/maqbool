@@ -162,7 +162,14 @@ export function createRecruiterRouter(database: typeof db = db): IRouter {
       if (parsed.data.status) filters.push(eq(jobs.status, parsed.data.status));
       if (parsed.data.search) {
         const pattern = `%${parsed.data.search}%`;
-        filters.push(or(ilike(jobs.title, pattern), ilike(jobs.department, pattern))!);
+        filters.push(
+          or(
+            ilike(jobs.title, pattern),
+            ilike(jobs.department, pattern),
+            ilike(jobs.location, pattern),
+            sql`${jobs.skills}::text ILIKE ${pattern}`,
+          )!,
+        );
       }
       const where = and(...filters);
       const [{ count }] = await database

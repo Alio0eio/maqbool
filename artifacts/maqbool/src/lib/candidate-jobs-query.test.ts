@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import {
   getCandidateJobsEmptyState,
+  getCandidateJobsRecoveryPage,
   getCandidateJobsViewState,
   parseJobQuery,
   serializeJobQuery,
@@ -170,8 +171,17 @@ describe("candidate jobs view states", () => {
 
   it("distinguishes no available jobs, no filter matches, and an out-of-range page", () => {
     assert.equal(getCandidateJobsEmptyState(false, 0), "no-jobs");
-    assert.equal(getCandidateJobsEmptyState(true, 0), "no-matches");
+    assert.equal(getCandidateJobsEmptyState(true, 0, 0), "no-jobs");
+    assert.equal(getCandidateJobsEmptyState(true, 0, 3), "no-matches");
+    assert.equal(getCandidateJobsEmptyState(true, 0), "checking-availability");
+    assert.equal(getCandidateJobsEmptyState(true, 0, undefined, true), "availability-error");
     assert.equal(getCandidateJobsEmptyState(false, 1), "out-of-range");
+  });
+
+  it("recovers a requested page after published job counts shrink", () => {
+    assert.equal(getCandidateJobsRecoveryPage(4, 2), 2);
+    assert.equal(getCandidateJobsRecoveryPage(3, 0), 1);
+    assert.equal(getCandidateJobsRecoveryPage(2, 2), undefined);
   });
 
   it("moves from a request error through retry loading to successful results", () => {
