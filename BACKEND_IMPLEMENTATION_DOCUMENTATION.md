@@ -110,9 +110,10 @@ The schema defines the following PostgreSQL enums before defining the tables tha
 4. `job_location_type`: `remote`, `hybrid`, `onsite`.
 5. `job_type`: `full_time`, `part_time`, `contract`, `internship`.
 6. `application_status`: `applied`, `reviewing`, `shortlisted`, `interviewing`, `offered`, `rejected`, `withdrawn`.
-7. `application_stage`: `applied`, `screening`, `interview`, `decision`, `offer`, `hired`, `rejected`.
-8. `interview_type`: `async_video`, `live_video`, `phone`, `in_person`.
-9. `interview_status`: `pending`, `invited`, `in_progress`, `completed`, `cancelled`.
+7. `application_event_type`: `application_created`, `status_changed`.
+8. `application_stage`: `applied`, `screening`, `interview`, `decision`, `offer`, `hired`, `rejected`.
+9. `interview_type`: `async_video`, `live_video`, `phone`, `in_person`.
+10. `interview_status`: `pending`, `invited`, `in_progress`, `completed`, `cancelled`.
 
 Using database enums keeps role, status, stage, type, and workflow values constrained at the database level.
 
@@ -1337,10 +1338,82 @@ pnpm --filter @workspace/api-server typecheck
 pnpm --filter @workspace/api-server test
 ```
 
-The backend tests pass (101 tests) and API Zod/API server typechecks pass. The
-migration was generated but not applied to a live database; deployers must
-apply pending migrations before enabling recruiter job authoring. The
+The API server test suite currently passes 117 tests and API Zod/API server
+typechecks pass. The migration was generated but not applied to a live
+database; deployers must apply pending migrations before enabling recruiter
+job authoring. The
 recruiter frontend remains fixture/local-state based and needs to call the
 endpoints above, persist `expectedVersion`, handle `409` conflicts and
 structured `422` errors, and reload drafts and screening questions from the
 server. No frontend files were changed.
+
+## 10. Application Event History and Protected Recruiter Projections
+
+The application-history and recruiter projection APIs are mounted alongside
+the existing recruiter routes when `RECRUITER_LIVE_ENABLED` is enabled. The
+candidate-facing application submission and withdrawal endpoints retain their
+existing paths and response shapes.
+
+### Database and transition service
+
+Migration `lib/db/drizzle/0007_application_event_history.sql` adds the
+`application_event_type` enum and `application_events` table. Events store the
+application, type, previous/new status, actor, optional JSON metadata, and
+creation time. The application/time and actor columns are indexed. Foreign
+keys restrict deleting an application or actor that has recorded history.
+Normal application operations only insert events; they do not update or
+delete historical rows.
+No synthetic events are backfilled for applications that predate this
+migration: their earlier status transitions and actor history cannot be
+reconstructed reliably, so persisted history starts when this feature is
+deployed.
+
+`artifacts/api-server/src/services/application-workflow.ts` owns application
+submission and status transitions. Submission inserts its `application_created`
+event in the same transaction as the application. Candidate withdrawal and
+recruiter transitions use the same service; transitions lock the application
+row, check the existing lifecycle, update only the expected prior status, and
+insert a `status_changed` event atomically. Candidate withdrawal retains the
+existing allowed states (`applied`, `reviewing`, `shortlisted`, and
+`interviewing`). Recruiter transitions permit only the forward workflow:
+`applied -> reviewing -> shortlisted -> interviewing -> offered`, with
+rejection from each active stage. Invalid transitions and permission failures
+create no event.
+
+### Protected API endpoints
+
+| Method and path | Behavior |
+| --- | --- |
+| `GET /api/recruiter/applications` | Paginated applications visible through active company memberships with `applications.view`. |
+| `PATCH /api/recruiter/applications/:applicationId/status` | Performs a validated transition with `applications.manage`. |
+| `GET /api/recruiter/applications/:applicationId/events` | Returns paginated chronological history only after company-scoped application authorization. |
+| `GET /api/recruiter/applications/:applicationId/resume` | Serves stored application-snapshot files using the candidate owner ID, or returns an authorized external HTTP(S) resume URL. |
+| `GET /api/recruiter/candidates` | Lists deduplicated candidate projections derived from matching company-owned job applications. Supports pagination, application stage/job filters, and search within that scoped set. |
+| `GET /api/recruiter/candidates/:candidateId` | Returns a limited profile projection only when that candidate applied to a job in an authorized company. |
+
+Every projection query joins the application to its job and an active
+`company_members` row for the authenticated recruiter. The company ID is
+derived from the job, not trusted from a request parameter. Application
+transitions additionally check the member role's `applications.manage`
+capability. Recruiter candidate endpoints do not provide a platform-wide
+directory, sourced-lead support, or independent candidate search. Resume
+downloads resolve the candidate user ID through the authorized application and
+use the existing private resume storage; unrelated candidate or resume IDs do
+not grant access.
+
+### Tests and verification
+
+`artifacts/api-server/src/application-workflow.test.ts` covers creation and
+transition events, retained event history, invalid and unauthorized
+transitions, candidate ownership, concurrent attempts, and transaction
+rollback. `artifacts/api-server/src/recruiter-applications.test.ts` covers
+application-derived candidate/history access, denied projections, resume
+ownership, candidate-role denial, and manipulated IDs. Existing candidate
+application and submission tests verify preserved API behavior and creation
+events.
+
+The migration was generated and its Drizzle snapshot/journal were updated. It
+was not applied to a live database because no isolated migration database was
+provided; apply pending migrations before deploying these routes. The
+recruiter frontend and the remaining pipeline, bulk mutation, comparison, and
+event-timeline UI work remain outside this implementation.

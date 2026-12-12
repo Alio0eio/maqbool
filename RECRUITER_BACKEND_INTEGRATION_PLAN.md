@@ -698,12 +698,13 @@ authorization/UI verification.
 
 ### Phase 3 — Applications, candidates, and pipeline
 
-**Status: Not started.**
+**Status: Application audit history and company-scoped APIs implemented;
+recruiter UI and remaining pipeline actions are not started.**
 
-1. Add application event history, transition service, and protected
-   candidate/resume projections. Do not add sourced-lead or global-candidate
-   access; candidate visibility must be derived from applications to
-   company-owned jobs.
+1. [x] Add application event history, a centralized transition service, and
+   protected candidate/resume projections. Candidate visibility is derived
+   exclusively from applications to company-owned jobs; no sourced-lead or
+   global-candidate access was added.
 2. Implement job applicants, application detail, candidate list/profile,
    pipeline, comparison, single and bulk mutations.
 3. Wire dashboard job/application counts and replace all candidate/job/app

@@ -3,6 +3,7 @@ import { applyJobBodySchema, getJobParamsSchema, listJobsQuerySchema } from "../
 import { applications, candidateProfiles, companies, db, jobs, savedJobs } from "@workspace/db";
 import { and, asc, desc, eq, gte, ilike, isNull, lte, or, sql } from "drizzle-orm";
 import { authenticate, authorize, optionalAuthenticate } from "../middlewares/auth";
+import { submitApplicationWithEvent } from "../services/application-workflow";
 
 type HttpError = Error & { statusCode: number };
 
@@ -281,36 +282,25 @@ export function createJobsRouter(database: typeof db = db): IRouter {
         return;
       }
 
-      const [application] = await database
-        .insert(applications)
-        .values({
-          jobId: job.id,
-          candidateId: candidate.id,
-          resumeUrl: candidate.resumeUrl.trim(),
-          coverLetter: body.data.coverLetter ?? null,
-          status: "applied",
-          stage: "applied",
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .returning({
-          id: applications.id,
-          jobId: applications.jobId,
-          candidateId: applications.candidateId,
-          status: applications.status,
-          stage: applications.stage,
-          resumeUrl: applications.resumeUrl,
-          coverLetter: applications.coverLetter,
-          createdAt: applications.createdAt,
-          updatedAt: applications.updatedAt,
-        });
+      const application = await submitApplicationWithEvent(database, {
+        jobId: job.id,
+        candidateId: candidate.id,
+        actorUserId: userId,
+        resumeUrl: candidate.resumeUrl.trim(),
+        coverLetter: body.data.coverLetter ?? null,
+      });
 
-      if (!application) {
-        next(createHttpError("Application could not be created", 500));
-        return;
-      }
-
-      res.status(201).json(application);
+      res.status(201).json({
+        id: application.id,
+        jobId: application.jobId,
+        candidateId: application.candidateId,
+        status: application.status,
+        stage: application.stage,
+        resumeUrl: application.resumeUrl,
+        coverLetter: application.coverLetter,
+        createdAt: application.createdAt,
+        updatedAt: application.updatedAt,
+      });
     } catch (error) {
       next(isUniqueViolation(error) ? createHttpError("Application already exists", 409) : error);
     }

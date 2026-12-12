@@ -133,6 +133,50 @@ export const recruiterJobParamsSchema = z
   })
   .strict();
 
+export const recruiterApplicationParamsSchema = z
+  .object({
+    applicationId: z.coerce.number().int().positive(),
+  })
+  .strict();
+
+export const recruiterApplicationEventQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+  })
+  .strict();
+
+export const recruiterApplicationTransitionSchema = z
+  .object({
+    status: z.enum([
+      "applied",
+      "reviewing",
+      "shortlisted",
+      "interviewing",
+      "offered",
+      "rejected",
+      "withdrawn",
+    ]),
+  })
+  .strict();
+
+export const recruiterApplicationListQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+    status: z.enum([
+      "applied",
+      "reviewing",
+      "shortlisted",
+      "interviewing",
+      "offered",
+      "rejected",
+      "withdrawn",
+    ]).optional(),
+    jobId: z.coerce.number().int().positive().optional(),
+  })
+  .strict();
+
 const recruiterJobFields = {
   title: z.string().trim().max(255),
   department: z.string().trim().max(150).nullable().optional(),
@@ -385,6 +429,10 @@ export type RecruiterInvitationAccept = z.infer<typeof recruiterInvitationAccept
 export type RecruiterTeamMemberUpdate = z.infer<typeof recruiterTeamMemberUpdateSchema>;
 export type RecruiterTeamParams = z.infer<typeof recruiterTeamParamsSchema>;
 export type RecruiterJobParams = z.infer<typeof recruiterJobParamsSchema>;
+export type RecruiterApplicationParams = z.infer<typeof recruiterApplicationParamsSchema>;
+export type RecruiterApplicationEventQuery = z.infer<typeof recruiterApplicationEventQuerySchema>;
+export type RecruiterApplicationTransition = z.infer<typeof recruiterApplicationTransitionSchema>;
+export type RecruiterApplicationListQuery = z.infer<typeof recruiterApplicationListQuerySchema>;
 export type RecruiterJobCreate = z.infer<typeof recruiterJobCreateSchema>;
 export type RecruiterJobUpdate = z.infer<typeof recruiterJobUpdateSchema>;
 export type RecruiterJobListQuery = z.infer<typeof recruiterJobListQuerySchema>;

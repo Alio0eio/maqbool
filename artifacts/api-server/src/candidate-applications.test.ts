@@ -8,7 +8,7 @@ process.env.DATABASE_URL ??= "postgresql://test:test@localhost:5432/test";
 process.env.PORT ??= "5000";
 process.env.JWT_SECRET ??= "test-secret";
 
-const { applications, candidateProfiles } = await import("@workspace/db");
+const { applicationEvents, applications, candidateProfiles } = await import("@workspace/db");
 const { createCandidatesRouter } = await import("./routes/candidates");
 const { errorHandler } = await import("./middlewares/error");
 const { generateAccessToken } = await import("./lib/auth");
@@ -156,6 +156,7 @@ function createFakeDatabase(
   let currentQuery: Record<string, unknown> = {};
   let currentPath = "";
   const activeCandidate = { id: activeUserId * 10, userId: activeUserId };
+  const eventRows: Array<Record<string, unknown>> = [];
 
   function currentApplicationId() {
     const match = currentPath.match(/^\/applications\/([^/]+)$/);
@@ -199,6 +200,7 @@ function createFakeDatabase(
           innerJoin: () => builder,
           leftJoin: () => builder,
           where: () => builder,
+          for: () => builder,
           orderBy: () => builder,
           limit: (limitValue?: number) => {
             if (table === candidateProfiles) {
@@ -206,6 +208,20 @@ function createFakeDatabase(
             }
 
             if (table === applications) {
+              if ("candidateUserId" in selection) {
+                const applicationId = currentApplicationId();
+                const application = initialApplications.find((item) => item.id === applicationId);
+                if (!application) return Promise.resolve([]);
+                return Promise.resolve([{
+                  id: application.id,
+                  status: application.status,
+                  stage: application.stage,
+                  candidateId: application.candidateId,
+                  candidateUserId: Math.floor(application.candidateId / 10),
+                  companyId: application.job.companyId,
+                }]);
+              }
+
               if ("resumeUrl" in selection) {
                 const applicationId = currentApplicationId();
                 const application = initialApplications.find(
@@ -344,9 +360,17 @@ function createFakeDatabase(
         }),
       }),
     }),
+    insert: (table: unknown) => ({
+      values: async (value: Record<string, unknown>) => {
+        if (table === applicationEvents) eventRows.push(value);
+        return [];
+      },
+    }),
+    transaction: async (callback: (transaction: never) => Promise<unknown>) =>
+      callback(database as never),
   };
 
-  return database;
+  return { ...database, eventRows };
 }
 
 async function createTestServer(
