@@ -13,6 +13,7 @@ import { authenticate, authorize } from "../middlewares/auth";
 import multer from "multer";
 import { extractResumeProfile, readResumeText, type ResumeTextReader } from "../lib/resume-import";
 import { createResumeStorage, type ResumeStorage } from "../lib/resume-storage";
+import { transitionApplication } from "../services/application-workflow";
 
 type HttpError = Error & { statusCode: number };
 
@@ -30,13 +31,6 @@ function isUniqueViolation(error: unknown): boolean {
     error.code === "23505"
   );
 }
-
-const withdrawableApplicationStatuses = [
-  "applied",
-  "reviewing",
-  "shortlisted",
-  "interviewing",
-] as const;
 
 function getUserId(req: Express.Request): number {
   const userId = Number(req.user?.id);
@@ -665,56 +659,12 @@ export function createCandidatesRouter(
           return;
         }
 
-        const [application] = await database
-          .select({
-            id: applications.id,
-            candidateId: applications.candidateId,
-            status: applications.status,
-            stage: applications.stage,
-            resumeUrl: applications.resumeUrl,
-            coverLetter: applications.coverLetter,
-            rejectionReason: applications.rejectionReason,
-            createdAt: applications.createdAt,
-            updatedAt: applications.updatedAt,
-          })
-          .from(applications)
-          .where(
-            and(
-              eq(applications.id, parsed.data.id),
-              eq(applications.candidateId, candidate.id),
-            ),
-          )
-          .limit(1);
-
-        if (!application) {
-          next(createHttpError("Application not found", 404));
-          return;
-        }
-
-        if (!withdrawableApplicationStatuses.includes(application.status as (typeof withdrawableApplicationStatuses)[number])) {
-          next(createHttpError("Application cannot be withdrawn in its current status", 409));
-          return;
-        }
-
-        const [updatedApplication] = await database
-          .update(applications)
-          .set({ status: "withdrawn", updatedAt: new Date() })
-          .where(eq(applications.id, application.id))
-          .returning({
-            id: applications.id,
-            status: applications.status,
-            stage: applications.stage,
-            resumeUrl: applications.resumeUrl,
-            coverLetter: applications.coverLetter,
-            rejectionReason: applications.rejectionReason,
-            createdAt: applications.createdAt,
-            updatedAt: applications.updatedAt,
-          });
-
-        if (!updatedApplication) {
-          next(createHttpError("Application could not be withdrawn", 500));
-          return;
-        }
+        const updatedApplication = await transitionApplication(database, {
+          applicationId: parsed.data.id,
+          actorUserId: userId,
+          actorRole: "candidate",
+          nextStatus: "withdrawn",
+        });
 
         res.status(200).json(updatedApplication);
       } catch (error) {

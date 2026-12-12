@@ -8,7 +8,7 @@ process.env.DATABASE_URL ??= "postgresql://test:test@localhost:5432/test";
 process.env.PORT ??= "5000";
 process.env.JWT_SECRET ??= "test-secret";
 
-const { applications, candidateProfiles, companies, jobs, savedJobs } = await import("@workspace/db");
+const { applicationEvents, applications, candidateProfiles, companies, jobs, savedJobs } = await import("@workspace/db");
 const { createCandidatesRouter } = await import("./routes/candidates");
 const { createJobsRouter } = await import("./routes/jobs");
 const { errorHandler } = await import("./middlewares/error");
@@ -205,6 +205,7 @@ describe("saved jobs", () => {
 describe("job application submission", () => {
   it("lets a candidate apply with their existing resume and default status", async () => {
     const applicationRows: Array<{ id: number; jobId: number; candidateId: number; status: string; stage: string; resumeUrl: string | null; coverLetter: string | null; createdAt: Date; updatedAt: Date }> = [];
+    const eventRows: Array<Record<string, unknown>> = [];
     const candidate = { id: 10, userId: 1, resumeUrl: "https://example.com/resume.pdf" };
     const publishedJob = { id: 1, status: "published" };
 
@@ -228,22 +229,48 @@ describe("job application submission", () => {
           return builder;
         },
       }),
-      insert: () => ({
-        values: (value: { jobId: number; candidateId: number; resumeUrl: string | null; coverLetter: string | null }) => ({
-          returning: async () => {
-            const record = {
-              id: applicationRows.length + 1,
-              ...value,
-              status: "applied",
-              stage: "applied",
-              createdAt: new Date("2026-09-20T00:00:00.000Z"),
-              updatedAt: new Date("2026-09-20T00:00:00.000Z"),
-            };
-            applicationRows.push(record);
-            return [record];
-          },
-        }),
+      insert: (table: unknown) => ({
+        values: (value: {
+          jobId?: number;
+          candidateId?: number;
+          resumeUrl?: string | null;
+          coverLetter?: string | null;
+          applicationId?: number;
+          type?: string;
+          previousStatus?: null;
+          newStatus?: "applied";
+          actorUserId?: number;
+          metadata?: null;
+          createdAt?: Date;
+          updatedAt?: Date;
+          status?: string;
+          stage?: string;
+        }) => {
+          if (table === applicationEvents) {
+            eventRows.push(value);
+            return Promise.resolve([]);
+          }
+          return {
+            returning: async () => {
+              const record = {
+                id: applicationRows.length + 1,
+                jobId: value.jobId ?? 0,
+                candidateId: value.candidateId ?? 0,
+                resumeUrl: value.resumeUrl ?? null,
+                coverLetter: value.coverLetter ?? null,
+                status: "applied",
+                stage: "applied",
+                createdAt: new Date("2026-09-20T00:00:00.000Z"),
+                updatedAt: new Date("2026-09-20T00:00:00.000Z"),
+              };
+              applicationRows.push(record);
+              return [record];
+            },
+          };
+        },
       }),
+      transaction: async (callback: (transaction: never) => Promise<unknown>) =>
+        callback(database as never),
     };
 
     const app = express();
@@ -284,6 +311,13 @@ describe("job application submission", () => {
     assert.equal(body.candidateId, 10);
     assert.equal(body.resumeUrl, "https://example.com/resume.pdf");
     assert.equal(body.coverLetter, "I am interested in this position because...");
+    assert.equal(eventRows.length, 1);
+    assert.equal(eventRows[0].applicationId, 1);
+    assert.equal(eventRows[0].type, "application_created");
+    assert.equal(eventRows[0].previousStatus, null);
+    assert.equal(eventRows[0].newStatus, "applied");
+    assert.equal(eventRows[0].actorUserId, 1);
+    assert.ok(eventRows[0].createdAt instanceof Date);
 
     candidate.resumeUrl = "https://example.com/updated-resume.pdf";
     publishedJob.id = 2;
@@ -322,6 +356,8 @@ describe("job application submission", () => {
           },
         }),
       }),
+      transaction: async (callback: (transaction: never) => Promise<unknown>) =>
+        callback(database as never),
     };
 
     const app = express();
@@ -395,6 +431,8 @@ describe("job application submission", () => {
           },
         }),
       }),
+      transaction: async (callback: (transaction: never) => Promise<unknown>) =>
+        callback(database as never),
     };
 
     const app = express();

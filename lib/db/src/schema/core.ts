@@ -65,6 +65,10 @@ export const applicationStageEnum = pgEnum("application_stage", [
   "hired",
   "rejected",
 ]);
+export const applicationEventTypeEnum = pgEnum("application_event_type", [
+  "application_created",
+  "status_changed",
+]);
 export const interviewTypeEnum = pgEnum("interview_type", [
   "async_video",
   "live_video",
@@ -301,6 +305,28 @@ export const applications = pgTable(
   ],
 );
 
+export const applicationEvents = pgTable(
+  "application_events",
+  {
+    id: serial("id").primaryKey(),
+    applicationId: integer("application_id")
+      .notNull()
+      .references(() => applications.id, { onDelete: "restrict" }),
+    type: applicationEventTypeEnum("type").notNull(),
+    previousStatus: applicationStatusEnum("previous_status"),
+    newStatus: applicationStatusEnum("new_status"),
+    actorUserId: integer("actor_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    metadata: jsonb("metadata").$type<Record<string, unknown> | null>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("application_events_application_created_idx").on(table.applicationId, table.createdAt),
+    index("application_events_actor_user_id_idx").on(table.actorUserId),
+  ],
+);
+
 export const interviews = pgTable(
   "interviews",
   {
@@ -330,6 +356,7 @@ export const insertJobSchema = createInsertSchema(jobs).omit({ id: true });
 export const insertJobScreeningQuestionSchema = createInsertSchema(jobScreeningQuestions).omit({ id: true });
 export const insertSavedJobSchema = createInsertSchema(savedJobs).omit({ id: true });
 export const insertApplicationSchema = createInsertSchema(applications).omit({ id: true });
+export const insertApplicationEventSchema = createInsertSchema(applicationEvents).omit({ id: true });
 export const insertInterviewSchema = createInsertSchema(interviews).omit({ id: true });
 
 export type User = typeof users.$inferSelect;
@@ -348,6 +375,8 @@ export type SavedJob = typeof savedJobs.$inferSelect;
 export type InsertSavedJob = z.infer<typeof insertSavedJobSchema>;
 export type Application = typeof applications.$inferSelect;
 export type InsertApplication = z.infer<typeof insertApplicationSchema>;
+export type ApplicationEvent = typeof applicationEvents.$inferSelect;
+export type InsertApplicationEvent = z.infer<typeof insertApplicationEventSchema>;
 export type Interview = typeof interviews.$inferSelect;
 export type InsertInterview = z.infer<typeof insertInterviewSchema>;
 
@@ -360,5 +389,6 @@ export type CoreSchema = {
   jobScreeningQuestions: typeof jobScreeningQuestions;
   savedJobs: typeof savedJobs;
   applications: typeof applications;
+  applicationEvents: typeof applicationEvents;
   interviews: typeof interviews;
 };
