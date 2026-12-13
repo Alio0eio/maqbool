@@ -68,6 +68,7 @@ export const applicationStageEnum = pgEnum("application_stage", [
 export const applicationEventTypeEnum = pgEnum("application_event_type", [
   "application_created",
   "status_changed",
+  "stage_changed",
 ]);
 export const interviewTypeEnum = pgEnum("interview_type", [
   "async_video",

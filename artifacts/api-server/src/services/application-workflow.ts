@@ -12,6 +12,7 @@ import type { UserRole } from "../middlewares/auth";
 import { requireCapability } from "./recruiter-authorization";
 
 type ApplicationStatus = Application["status"];
+type ApplicationStage = Application["stage"];
 
 type HttpError = Error & { statusCode: number; code?: string };
 
@@ -36,6 +37,14 @@ const candidateWithdrawableStatuses: readonly ApplicationStatus[] = [
   "interviewing",
 ];
 
+const recruiterStageTransitions: Partial<Record<ApplicationStage, readonly ApplicationStage[]>> = {
+  applied: ["screening", "rejected"],
+  screening: ["interview", "rejected"],
+  interview: ["decision", "rejected"],
+  decision: ["offer", "rejected"],
+  offer: ["hired", "rejected"],
+};
+
 export function isApplicationTransitionAllowed(
   currentStatus: ApplicationStatus,
   nextStatus: ApplicationStatus,
@@ -45,6 +54,13 @@ export function isApplicationTransitionAllowed(
     return nextStatus === "withdrawn" && candidateWithdrawableStatuses.includes(currentStatus);
   }
   return recruiterTransitions[currentStatus]?.includes(nextStatus) ?? false;
+}
+
+export function isApplicationStageTransitionAllowed(
+  currentStage: ApplicationStage,
+  nextStage: ApplicationStage,
+): boolean {
+  return recruiterStageTransitions[currentStage]?.includes(nextStage) ?? false;
 }
 
 type SubmitApplicationInput = {
@@ -97,8 +113,10 @@ type TransitionApplicationInput = {
   applicationId: number;
   actorUserId: number;
   actorRole: UserRole;
-  nextStatus: ApplicationStatus;
-};
+} & (
+  | { nextStatus: ApplicationStatus; nextStage?: never }
+  | { nextStage: ApplicationStage; nextStatus?: never }
+);
 
 export async function transitionApplication(
   database: typeof db,
@@ -150,24 +168,47 @@ export async function transitionApplication(
       requireCapability(membership.role, "applications.manage");
     }
 
-    if (!isApplicationTransitionAllowed(application.status, input.nextStatus, input.actorRole)) {
-      const message = input.actorRole === "candidate"
-        ? "Application cannot be withdrawn in its current status"
-        : `Application cannot be moved from ${application.status} to ${input.nextStatus}`;
-      throw createHttpError(
-        message,
-        409,
-        input.actorRole === "candidate" ? undefined : "INVALID_APPLICATION_TRANSITION",
-      );
+    if (input.nextStatus !== undefined) {
+      if (!isApplicationTransitionAllowed(application.status, input.nextStatus, input.actorRole)) {
+        const message = input.actorRole === "candidate"
+          ? "Application cannot be withdrawn in its current status"
+          : `Application cannot be moved from ${application.status} to ${input.nextStatus}`;
+        throw createHttpError(
+          message,
+          409,
+          input.actorRole === "candidate" ? undefined : "INVALID_APPLICATION_TRANSITION",
+        );
+      }
+    } else if (input.nextStage !== undefined) {
+      if (input.actorRole !== "recruiter") {
+        throw createHttpError("Only recruiters can change pipeline stages", 403, "FORBIDDEN");
+      }
+      if (!isApplicationStageTransitionAllowed(application.stage, input.nextStage)) {
+        throw createHttpError(
+          `Application cannot be moved from ${application.stage} to ${input.nextStage}`,
+          409,
+          "INVALID_APPLICATION_STAGE_TRANSITION",
+        );
+      }
+    } else {
+      throw createHttpError("An application status or stage is required", 400, "VALIDATION_ERROR");
     }
 
     const now = new Date();
+    const isStatusTransition = input.nextStatus !== undefined;
+    const nextStatus = input.nextStatus ?? application.status;
+    const nextStage = input.nextStage ?? application.stage;
     const [updatedApplication] = await transaction
       .update(applications)
-      .set({ status: input.nextStatus, updatedAt: now })
+      .set({
+        ...(isStatusTransition ? { status: nextStatus } : { stage: nextStage }),
+        updatedAt: now,
+      })
       .where(and(
         eq(applications.id, application.id),
-        eq(applications.status, application.status),
+        isStatusTransition
+          ? eq(applications.status, application.status)
+          : eq(applications.stage, application.stage),
       ))
       .returning({
         id: applications.id,
@@ -186,11 +227,13 @@ export async function transitionApplication(
 
     await transaction.insert(applicationEvents).values({
       applicationId: application.id,
-      type: "status_changed",
-      previousStatus: application.status,
-      newStatus: input.nextStatus,
+      type: isStatusTransition ? "status_changed" : "stage_changed",
+      previousStatus: isStatusTransition ? application.status : null,
+      newStatus: isStatusTransition ? nextStatus : null,
       actorUserId: input.actorUserId,
-      metadata: null,
+      metadata: isStatusTransition
+        ? null
+        : { previousStage: application.stage, newStage: nextStage },
       createdAt: now,
     });
 

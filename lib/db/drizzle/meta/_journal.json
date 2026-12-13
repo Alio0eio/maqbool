@@ -57,6 +57,13 @@
       "when": 1797098254613,
       "tag": "0007_application_event_history",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797203621428,
+      "tag": "0008_recruiter_application_stage_history",
+      "breakpoints": true
     }
   ]
 }

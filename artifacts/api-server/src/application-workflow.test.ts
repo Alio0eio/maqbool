@@ -6,7 +6,12 @@ process.env.PORT ??= "5000";
 process.env.JWT_SECRET ??= "test-secret";
 
 const { applicationEvents, applications, companyMembers } = await import("@workspace/db");
-const { isApplicationTransitionAllowed, submitApplicationWithEvent, transitionApplication } =
+const {
+  isApplicationStageTransitionAllowed,
+  isApplicationTransitionAllowed,
+  submitApplicationWithEvent,
+  transitionApplication,
+} =
   await import("./services/application-workflow");
 
 type TestApplication = {
@@ -82,11 +87,12 @@ function createWorkflowDatabase(options: {
           },
         }),
         update: () => ({
-          set: (values: { status: TestApplication["status"]; updatedAt: Date }) => ({
+          set: (values: { status?: TestApplication["status"]; stage?: TestApplication["stage"]; updatedAt: Date }) => ({
             where: () => ({
               returning: async () => {
                 if (!stagedApplication) return [];
-                stagedApplication.status = values.status;
+                if (values.status !== undefined) stagedApplication.status = values.status;
+                if (values.stage !== undefined) stagedApplication.stage = values.stage;
                 stagedApplication.updatedAt = values.updatedAt;
                 return [{
                   id: stagedApplication.id,
@@ -234,6 +240,48 @@ describe("application workflow", () => {
     assert.equal(fake.events.length, 0);
   });
 
+  it("updates valid pipeline stages and records stage history transactionally", async () => {
+    const fake = createWorkflowDatabase({ membershipRole: "recruiter" });
+
+    const updated = await transitionApplication(fake.database, {
+      applicationId: 41,
+      actorUserId: 30,
+      actorRole: "recruiter",
+      nextStage: "screening",
+    });
+
+    assert.equal(updated.status, "applied");
+    assert.equal(updated.stage, "screening");
+    assert.equal(fake.events.length, 1);
+    assert.equal(fake.events[0].type, "stage_changed");
+    assert.equal(fake.events[0].previousStatus, null);
+    assert.equal(fake.events[0].newStatus, null);
+    assert.deepEqual(fake.events[0].metadata, {
+      previousStage: "applied",
+      newStage: "screening",
+    });
+  });
+
+  it("rejects invalid pipeline stages without changing state or history", async () => {
+    const fake = createWorkflowDatabase({ membershipRole: "recruiter" });
+
+    await assert.rejects(
+      transitionApplication(fake.database, {
+        applicationId: 41,
+        actorUserId: 30,
+        actorRole: "recruiter",
+        nextStage: "hired",
+      }),
+      (error: unknown) =>
+        error instanceof Error &&
+        "statusCode" in error &&
+        error.statusCode === 409,
+    );
+
+    assert.equal(fake.application?.stage, "applied");
+    assert.equal(fake.events.length, 0);
+  });
+
   it("does not allow users without active company membership to transition", async () => {
     const fake = createWorkflowDatabase();
 
@@ -356,5 +404,7 @@ describe("application workflow", () => {
     assert.equal(isApplicationTransitionAllowed("applied", "reviewing", "recruiter"), true);
     assert.equal(isApplicationTransitionAllowed("applied", "offered", "recruiter"), false);
     assert.equal(isApplicationTransitionAllowed("offered", "withdrawn", "candidate"), false);
+    assert.equal(isApplicationStageTransitionAllowed("applied", "screening"), true);
+    assert.equal(isApplicationStageTransitionAllowed("applied", "hired"), false);
   });
 });

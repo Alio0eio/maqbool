@@ -6,6 +6,9 @@ import {
   recruiterCandidateParamsSchema,
   recruiterContextSchema,
   recruiterApiErrorSchema,
+  recruiterApplicationComparisonSchema,
+  recruiterApplicationListQuerySchema,
+  recruiterBulkApplicationStatusSchema,
   recruiterActiveCompanySchema,
   recruiterInvitationCreateSchema,
   recruiterTeamMemberUpdateSchema,
@@ -53,6 +56,46 @@ test("recruiter candidate params reject zero and malformed IDs", () => {
 test("recruiter candidate list query uses approved defaults and allowlists", () => {
   const result = recruiterCandidateListQuerySchema.parse({
     stage: "interview",
+  });
+
+  test("recruiter application queries expose bounded filtering, sorting, and pagination", () => {
+    const result = recruiterApplicationListQuerySchema.parse({
+      page: "2",
+      limit: "25",
+      status: "shortlisted",
+      search: "  engineer ",
+      sortBy: "name",
+      sortOrder: "asc",
+    });
+
+    assert.deepEqual(result, {
+      page: 2,
+      limit: 25,
+      status: "shortlisted",
+      search: "engineer",
+      sortBy: "name",
+      sortOrder: "asc",
+    });
+    assert.equal(recruiterApplicationListQuerySchema.safeParse({ sortBy: "email" }).success, false);
+    assert.equal(recruiterApplicationListQuerySchema.safeParse({ limit: 101 }).success, false);
+  });
+
+  test("bulk updates are bounded and comparisons require distinct application IDs", () => {
+    assert.equal(
+      recruiterBulkApplicationStatusSchema.safeParse({
+        applicationIds: Array.from({ length: 101 }, (_, index) => index + 1),
+        status: "reviewing",
+      }).success,
+      false,
+    );
+    assert.equal(
+      recruiterApplicationComparisonSchema.safeParse({ applicationIds: [1, 2] }).success,
+      true,
+    );
+    assert.equal(
+      recruiterApplicationComparisonSchema.safeParse({ applicationIds: [1, 1] }).success,
+      false,
+    );
   });
 
   assert.equal(result.page, 1);
