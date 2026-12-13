@@ -1,6 +1,6 @@
 # Empo Backend Implementation Documentation
 
-This document records the database and backend implementation completed so far, following `BACKEND_IMPLEMENTATION_PLAN.md` through Phase 3.2.1 and subsequent job-discovery integration work. It describes the code currently present in the repository.
+This document records the database and backend implementation completed so far, including candidate application workflows, recruiter applicant management, and subsequent job-discovery integration work. It describes the code currently present in the repository.
 
 ## Candidate Application Error Contract and Frontend Steps
 
@@ -110,7 +110,7 @@ The schema defines the following PostgreSQL enums before defining the tables tha
 4. `job_location_type`: `remote`, `hybrid`, `onsite`.
 5. `job_type`: `full_time`, `part_time`, `contract`, `internship`.
 6. `application_status`: `applied`, `reviewing`, `shortlisted`, `interviewing`, `offered`, `rejected`, `withdrawn`.
-7. `application_event_type`: `application_created`, `status_changed`.
+7. `application_event_type`: `application_created`, `status_changed`, `stage_changed`.
 8. `application_stage`: `applied`, `screening`, `interview`, `decision`, `offer`, `hired`, `rejected`.
 9. `interview_type`: `async_video`, `live_video`, `phone`, `in_person`.
 10. `interview_status`: `pending`, `invited`, `in_progress`, `completed`, `cancelled`.
@@ -1035,6 +1035,121 @@ builds passed. Vite emitted existing sourcemap-resolution notices and a
 large-chunk warning. The full workspace build remains blocked by the unrelated
 mockup-sandbox build's required `PORT` and `BASE_PATH` environment variables.
 
+### 3.26 Recruiter applicant management
+
+The recruiter applicant-management APIs are mounted behind
+`RECRUITER_LIVE_ENABLED` and require recruiter authentication. Read operations
+join each application to a job and an active company membership with
+`applications.view`; mutations use `transitionApplication` and require the
+company membership's `applications.manage` capability. Candidate visibility
+is derived only from applications to jobs owned by a company. Candidate
+profiles and application aggregates never include another company's
+applications.
+
+#### Listing and candidate projections
+
+`GET /api/recruiter/jobs/:jobId/applicants` verifies that the requested job is
+owned by a company where the recruiter has an active `applications.view`
+membership, then returns its applicants. `GET /api/recruiter/applications`
+supports the same query controls and an optional `jobId`:
+
+| Parameter | Accepted values / behavior |
+| --- | --- |
+| `page` | Positive integer; defaults to `1`. |
+| `limit` | Integer from `1` through `100`; defaults to `20`. |
+| `status` | Existing application status enum. |
+| `jobId` | Optional positive job ID, scoped to a company membership. |
+| `search` | Optional text up to 200 characters; searches candidate name/headline/skills and job title. |
+| `sortBy` | `appliedAt` (default), `updatedAt`, or candidate `name`. |
+| `sortOrder` | `asc` or `desc` (default `desc`). |
+
+Both return `{ applications, pagination }`; each application includes its
+status/stage, timestamps, cover letter, safe candidate summary, job title, and
+company. `GET /api/recruiter/candidates` adds `jobId`, `stage`, and `status`
+filters to the same search/pagination/sort controls. Its candidates include an
+application count and latest applied timestamp. `GET
+/api/recruiter/candidates/:candidateId` returns the company-visible profile
+and only that candidate's applications to jobs owned by the recruiter's
+company.
+
+#### Application detail, event history, and resumes
+
+`GET /api/recruiter/applications/:applicationId` returns the authorized
+candidate profile, job and company, application status/stage, cover letter,
+rejection reason, stored internal notes, stored AI score/summary when present,
+interviews, and all application events. `resumeUrl` is either `null` or the
+protected `/api/recruiter/applications/:applicationId/resume` endpoint; the
+stored candidate resume URL is not included in the detail payload.
+
+The current schema stores interview scheduling/status fields but has no
+screening-response or interview-result/feedback records. The detail endpoint
+does not fabricate those fields or return empty placeholders for nonexistent
+records. The existing events endpoint remains paginated. Resume access
+revalidates company application ownership; internal stored resumes are
+downloaded through the private resume storage using the candidate owner ID.
+
+#### Pipeline and comparison
+
+`GET /api/recruiter/pipeline` returns `statusCounts` keyed by application
+status and `stages`, an array containing `{ stage, count, applications }`.
+Each stage entry includes authorized application summaries with candidate and
+job projections. An optional `jobId` is validated against active company
+membership. The current implementation retrieves all matching application
+summaries in one scoped query; very large-company pagination/virtualized stage
+loading is a future UI/performance follow-up.
+
+`POST /api/recruiter/applications/compare` accepts
+`{ "applicationIds": [1, 2] }` with 2–10 unique positive IDs. All IDs must
+resolve to applications belonging to jobs owned by the recruiter's company;
+any missing or out-of-scope ID returns the same `404` error. The response is
+`{ "applications": [...] }` in request order, with normalized candidate,
+application status/stage, stored AI evaluation if present, and job summary.
+Resume links and private application notes are not part of comparison data.
+
+#### Single and bulk mutations
+
+- `PATCH /api/recruiter/applications/:applicationId/status` accepts
+  `{ "status": "reviewing" }`. Shortlisting and rejection use the supported
+  `shortlisted` and `rejected` statuses.
+- `PATCH /api/recruiter/applications/:applicationId/stage` accepts
+  `{ "stage": "screening" }`.
+- `PATCH /api/recruiter/applications/bulk/status` accepts
+  `{ "applicationIds": [1, 2], "status": "reviewing" }`.
+- `PATCH /api/recruiter/applications/bulk/stage` accepts
+  `{ "applicationIds": [1, 2], "stage": "screening" }`.
+
+The existing status transition graph is unchanged: `applied` → `reviewing`
+or `rejected`; `reviewing` → `shortlisted` or `rejected`; `shortlisted` →
+`interviewing` or `rejected`; and `interviewing` → `offered` or `rejected`.
+Candidate withdrawal remains limited to the existing candidate-only workflow.
+Recruiter pipeline stages follow `applied` → `screening` → `interview` →
+`decision` → `offer` → `hired`; a nonterminal stage may move to `rejected`.
+Terminal `hired` and `rejected` stages cannot transition further.
+
+Each single update and each bulk item runs through the same transactional
+workflow: the application row is locked, company membership and capability
+are checked, the transition is validated, and the update and event insert
+commit together. Status events use `status_changed`; stage events use
+`stage_changed` with `{ "previousStage": ..., "newStage": ... }` metadata.
+Bulk items commit independently so one invalid, unauthorized, stale, or
+duplicate ID does not roll back other successful IDs. The first occurrence of
+a duplicate ID is processed; later occurrences appear in
+`failedApplications` with `DUPLICATE_APPLICATION_ID`. Bulk responses include
+`applications`, `succeededApplicationIds`, and `failedApplications` entries
+containing `applicationId`, `code`, and `message`.
+
+The event enum extension is in
+`lib/db/drizzle/0008_recruiter_application_stage_history.sql`; no new tables
+or candidate/application columns were needed. Apply migrations with
+`pnpm --filter @workspace/db run push` using the configured `DATABASE_URL`.
+
+Focused coverage is in `artifacts/api-server/src/recruiter-applications.test.ts`,
+`application-workflow.test.ts`, and `recruiter-phase0.test.ts`. It covers
+company scope, job ownership, candidate-derived visibility, application
+detail/resume protection, pagination/filter/sort validation, pipeline counts,
+comparison authorization, valid/invalid transitions, event recording,
+partial bulk failures, duplicate IDs, and concurrent transitions.
+
 ## 4. Completion Boundary Through Phase 4.3.4
 
 ### Completed
@@ -1062,6 +1177,9 @@ mockup-sandbox build's required `PORT` and `BASE_PATH` environment variables.
 - Candidate application list endpoint from task 4.3.2.
 - Single candidate application details endpoint from task 4.3.3.
 - Candidate application withdrawal endpoint from task 4.3.4.
+- Recruiter job applicant listing, application detail, company-scoped
+  candidate list/profile, pipeline aggregation, candidate comparison, and
+  single/bulk status and stage mutations.
 
 ### Not yet implemented
 

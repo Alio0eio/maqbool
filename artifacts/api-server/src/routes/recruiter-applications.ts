@@ -7,17 +7,29 @@ import {
   companyMembers,
   companies,
   db,
+  interviews,
   jobs,
   users,
 } from "@workspace/db";
 import {
+  recruiterApplicationStages,
+  recruiterApplicationStatuses,
   recruiterApplicationListQuerySchema,
+  recruiterApplicationComparisonSchema,
   recruiterApplicationEventQuerySchema,
   recruiterApplicationParamsSchema,
+  recruiterApplicationStageTransitionSchema,
   recruiterApplicationTransitionSchema,
+  recruiterBulkApplicationStageSchema,
+  recruiterBulkApplicationStatusSchema,
   recruiterCandidateListQuerySchema,
   recruiterCandidateParamsSchema,
+  recruiterJobApplicantsParamsSchema,
+  recruiterPipelineQuerySchema,
   type RecruiterCapability,
+  type RecruiterApplicationListQuery,
+  type RecruiterApplicationStageTransition,
+  type RecruiterApplicationTransition,
   type RecruiterTenantRole,
 } from "@workspace/api-zod/recruiter";
 import { authenticate, authorize } from "../middlewares/auth";
@@ -70,47 +82,200 @@ export function createRecruiterApplicationsRouter(
   const router: IRouter = Router();
   router.use(authenticate, authorize("recruiter"));
 
+  async function getApplicationList(
+    query: RecruiterApplicationListQuery,
+    userId: number,
+    jobId?: number,
+  ) {
+    const filters = [companyMembershipScope(userId, "applications.view")];
+    if (query.status !== undefined) filters.push(eq(applications.status, query.status));
+    if (jobId !== undefined) filters.push(eq(jobs.id, jobId));
+    else if (query.jobId !== undefined) filters.push(eq(jobs.id, query.jobId));
+    if (query.search) {
+      const pattern = `%${query.search}%`;
+      filters.push(or(
+        ilike(users.name, pattern),
+        ilike(candidateProfiles.headline, pattern),
+        sql`${candidateProfiles.skills}::text ILIKE ${pattern}`,
+        ilike(jobs.title, pattern),
+      )!);
+    }
+    const where = and(...filters);
+    const [{ total }] = await database
+      .select({ total: count() })
+      .from(applications)
+      .innerJoin(jobs, eq(applications.jobId, jobs.id))
+      .innerJoin(companyMembers, companyMembershipScope(userId, "applications.view"))
+      .innerJoin(candidateProfiles, eq(applications.candidateId, candidateProfiles.id))
+      .innerJoin(users, eq(candidateProfiles.userId, users.id))
+      .where(where);
+    const appliedAtColumn = query.sortBy === "updatedAt" ? applications.updatedAt : applications.createdAt;
+    const orderBy = query.sortBy === "name"
+      ? (query.sortOrder === "asc" ? asc(users.name) : desc(users.name))
+      : (query.sortOrder === "asc" ? asc(appliedAtColumn) : desc(appliedAtColumn));
+    const items = await database
+      .select({
+        id: applications.id,
+        status: applications.status,
+        stage: applications.stage,
+        createdAt: applications.createdAt,
+        updatedAt: applications.updatedAt,
+        coverLetter: applications.coverLetter,
+        candidate: {
+          id: candidateProfiles.id,
+          name: users.name,
+          headline: candidateProfiles.headline,
+          location: candidateProfiles.location,
+          skills: candidateProfiles.skills,
+          yearsOfExperience: candidateProfiles.yearsOfExperience,
+          avatarUrl: users.avatarUrl,
+        },
+        job: { id: jobs.id, title: jobs.title },
+        company: { id: companies.id, name: companies.name },
+      })
+      .from(applications)
+      .innerJoin(jobs, eq(applications.jobId, jobs.id))
+      .innerJoin(companyMembers, companyMembershipScope(userId, "applications.view"))
+      .innerJoin(candidateProfiles, eq(applications.candidateId, candidateProfiles.id))
+      .innerJoin(users, eq(candidateProfiles.userId, users.id))
+      .innerJoin(companies, eq(jobs.companyId, companies.id))
+      .where(where)
+      .orderBy(orderBy, asc(applications.id))
+      .limit(query.limit)
+      .offset((query.page - 1) * query.limit);
+    const numericTotal = Number(total);
+
+    return {
+      applications: items.map((item) => ({
+        ...item,
+        candidate: {
+          ...item.candidate,
+          yearsOfExperience: item.candidate.yearsOfExperience === null
+            ? null
+            : Number(item.candidate.yearsOfExperience),
+        },
+      })),
+      pagination: {
+        page: query.page,
+        limit: query.limit,
+        total: numericTotal,
+        totalPages: numericTotal === 0 ? 0 : Math.ceil(numericTotal / query.limit),
+      },
+    };
+  }
+
+  async function ownsReadableJob(userId: number, jobId: number): Promise<boolean> {
+    const [job] = await database
+      .select({ id: jobs.id })
+      .from(jobs)
+      .innerJoin(companyMembers, companyMembershipScope(userId, "applications.view"))
+      .where(eq(jobs.id, jobId))
+      .limit(1);
+    return Boolean(job);
+  }
+
   router.get("/recruiter/applications", async (req, res, next) => {
     const parsed = recruiterApplicationListQuerySchema.safeParse(req.query);
     if (!parsed.success) {
       next(createHttpError("Invalid application query", 400, "VALIDATION_ERROR", parsed.error.flatten()));
       return;
     }
+    try {
+      res.json(await getApplicationList(parsed.data, getUserId(req)));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get("/recruiter/jobs/:jobId/applicants", async (req, res, next) => {
+    const parsedParams = recruiterJobApplicantsParamsSchema.safeParse(req.params);
+    const parsedQuery = recruiterApplicationListQuerySchema.safeParse(req.query);
+    if (!parsedParams.success || !parsedQuery.success) {
+      next(createHttpError("Invalid job applicants query", 400, "VALIDATION_ERROR", {
+        ...(parsedParams.success ? {} : { params: parsedParams.error.flatten() }),
+        ...(parsedQuery.success ? {} : { query: parsedQuery.error.flatten() }),
+      }));
+      return;
+    }
+    if (
+      parsedQuery.data.jobId !== undefined &&
+      parsedQuery.data.jobId !== parsedParams.data.jobId
+    ) {
+      next(createHttpError("Job ID query must match the requested job", 400, "VALIDATION_ERROR"));
+      return;
+    }
+    try {
+      const userId = getUserId(req);
+      if (!(await ownsReadableJob(userId, parsedParams.data.jobId))) {
+        next(createHttpError("Job not found", 404, "JOB_NOT_FOUND"));
+        return;
+      }
+      res.json(await getApplicationList(parsedQuery.data, userId, parsedParams.data.jobId));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get("/recruiter/applications/:applicationId", async (req, res, next) => {
+    const parsed = recruiterApplicationParamsSchema.safeParse(req.params);
+    if (!parsed.success) {
+      next(createHttpError("Invalid application ID", 400, "VALIDATION_ERROR", parsed.error.flatten()));
+      return;
+    }
 
     try {
       const userId = getUserId(req);
-      const filters = [companyMembershipScope(userId, "applications.view")];
-      if (parsed.data.status !== undefined) {
-        filters.push(eq(applications.status, parsed.data.status));
-      }
-      if (parsed.data.jobId !== undefined) {
-        filters.push(eq(jobs.id, parsed.data.jobId));
-      }
-      const where = and(...filters);
-      const [{ total }] = await database
-        .select({ total: count() })
-        .from(applications)
-        .innerJoin(jobs, eq(applications.jobId, jobs.id))
-        .innerJoin(companyMembers, companyMembershipScope(userId, "applications.view"))
-        .where(where);
-      const items = await database
+      const [application] = await database
         .select({
           id: applications.id,
           status: applications.status,
           stage: applications.stage,
+          resumeAvailable: applications.resumeUrl,
+          coverLetter: applications.coverLetter,
+          notes: applications.notes,
+          aiScore: applications.aiScore,
+          aiSummary: applications.aiSummary,
+          rejectionReason: applications.rejectionReason,
           createdAt: applications.createdAt,
           updatedAt: applications.updatedAt,
-          coverLetter: applications.coverLetter,
           candidate: {
             id: candidateProfiles.id,
             name: users.name,
-            headline: candidateProfiles.headline,
-            location: candidateProfiles.location,
-            skills: candidateProfiles.skills,
-            yearsOfExperience: candidateProfiles.yearsOfExperience,
+            email: users.email,
             avatarUrl: users.avatarUrl,
+            headline: candidateProfiles.headline,
+            phone: candidateProfiles.phone,
+            location: candidateProfiles.location,
+            education: candidateProfiles.education,
+            experience: candidateProfiles.experience,
+            skills: candidateProfiles.skills,
+            summary: candidateProfiles.summary,
+            yearsOfExperience: candidateProfiles.yearsOfExperience,
+            availability: candidateProfiles.availability,
+            portfolioUrl: candidateProfiles.portfolioUrl,
+            linkedinUrl: candidateProfiles.linkedinUrl,
+            githubUrl: candidateProfiles.githubUrl,
           },
-          job: { id: jobs.id, title: jobs.title },
+          job: {
+            id: jobs.id,
+            title: jobs.title,
+            department: jobs.department,
+            location: jobs.location,
+            locationType: jobs.locationType,
+            type: jobs.type,
+            description: jobs.description,
+            requirements: jobs.requirements,
+            responsibilities: jobs.responsibilities,
+            benefits: jobs.benefits,
+            skills: jobs.skills,
+            experienceLevel: jobs.experienceLevel,
+            salaryMin: jobs.salaryMin,
+            salaryMax: jobs.salaryMax,
+            salaryCurrency: jobs.salaryCurrency,
+            status: jobs.status,
+            postedAt: jobs.postedAt,
+            closingDate: jobs.closingDate,
+          },
           company: { id: companies.id, name: companies.name },
         })
         .from(applications)
@@ -119,28 +284,277 @@ export function createRecruiterApplicationsRouter(
         .innerJoin(candidateProfiles, eq(applications.candidateId, candidateProfiles.id))
         .innerJoin(users, eq(candidateProfiles.userId, users.id))
         .innerJoin(companies, eq(jobs.companyId, companies.id))
-        .where(where)
-        .orderBy(desc(applications.createdAt), desc(applications.id))
-        .limit(parsed.data.limit)
-        .offset((parsed.data.page - 1) * parsed.data.limit);
+        .where(eq(applications.id, parsed.data.applicationId))
+        .limit(1);
+      if (!application) {
+        next(createHttpError("Application not found", 404, "APPLICATION_NOT_FOUND"));
+        return;
+      }
+
+      const { resumeAvailable, ...applicationDetails } = application;
+      const [applicationInterviews, events] = await Promise.all([
+        database
+          .select({
+            id: interviews.id,
+            type: interviews.type,
+            status: interviews.status,
+            scheduledAt: interviews.scheduledAt,
+            deadline: interviews.deadline,
+            durationMinutes: interviews.durationMinutes,
+            invitationNote: interviews.invitationNote,
+            completedAt: interviews.completedAt,
+            createdAt: interviews.createdAt,
+            updatedAt: interviews.updatedAt,
+          })
+          .from(interviews)
+          .where(eq(interviews.applicationId, application.id))
+          .orderBy(asc(interviews.createdAt), asc(interviews.id)),
+        database
+          .select({
+            id: applicationEvents.id,
+            type: applicationEvents.type,
+            previousStatus: applicationEvents.previousStatus,
+            newStatus: applicationEvents.newStatus,
+            actorUserId: applicationEvents.actorUserId,
+            actorName: users.name,
+            metadata: applicationEvents.metadata,
+            createdAt: applicationEvents.createdAt,
+          })
+          .from(applicationEvents)
+          .innerJoin(users, eq(applicationEvents.actorUserId, users.id))
+          .where(eq(applicationEvents.applicationId, application.id))
+          .orderBy(asc(applicationEvents.createdAt), asc(applicationEvents.id)),
+      ]);
 
       res.json({
-        applications: items.map((item) => ({
-          ...item,
-          candidate: {
-            ...item.candidate,
-            yearsOfExperience: item.candidate.yearsOfExperience === null
-              ? null
-              : Number(item.candidate.yearsOfExperience),
-          },
-        })),
-        pagination: {
-          page: parsed.data.page,
-          limit: parsed.data.limit,
-          total,
-          totalPages: total === 0 ? 0 : Math.ceil(total / parsed.data.limit),
+        ...applicationDetails,
+        resumeUrl: resumeAvailable
+          ? `/api/recruiter/applications/${application.id}/resume`
+          : null,
+        aiScore: application.aiScore === null ? null : Number(application.aiScore),
+        candidate: {
+          ...application.candidate,
+          yearsOfExperience: application.candidate.yearsOfExperience === null
+            ? null
+            : Number(application.candidate.yearsOfExperience),
         },
+        interviews: applicationInterviews,
+        events,
       });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get("/recruiter/pipeline", async (req, res, next) => {
+    const parsed = recruiterPipelineQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      next(createHttpError("Invalid pipeline query", 400, "VALIDATION_ERROR", parsed.error.flatten()));
+      return;
+    }
+    try {
+      const userId = getUserId(req);
+      if (parsed.data.jobId !== undefined && !(await ownsReadableJob(userId, parsed.data.jobId))) {
+        next(createHttpError("Job not found", 404, "JOB_NOT_FOUND"));
+        return;
+      }
+      const filters = [companyMembershipScope(userId, "applications.view")];
+      if (parsed.data.jobId !== undefined) filters.push(eq(jobs.id, parsed.data.jobId));
+      const rows = await database
+        .select({
+          applicationId: applications.id,
+          status: applications.status,
+          stage: applications.stage,
+          appliedAt: applications.createdAt,
+          updatedAt: applications.updatedAt,
+          candidate: {
+            id: candidateProfiles.id,
+            name: users.name,
+            headline: candidateProfiles.headline,
+            avatarUrl: users.avatarUrl,
+          },
+          job: { id: jobs.id, title: jobs.title },
+        })
+        .from(applications)
+        .innerJoin(jobs, eq(applications.jobId, jobs.id))
+        .innerJoin(companyMembers, companyMembershipScope(userId, "applications.view"))
+        .innerJoin(candidateProfiles, eq(applications.candidateId, candidateProfiles.id))
+        .innerJoin(users, eq(candidateProfiles.userId, users.id))
+        .where(and(...filters))
+        .orderBy(desc(applications.updatedAt), desc(applications.id));
+
+      const statusCounts = Object.fromEntries(
+        recruiterApplicationStatuses.map((status) => [status, 0]),
+      ) as Record<(typeof recruiterApplicationStatuses)[number], number>;
+      const stageApplications = new Map(
+        recruiterApplicationStages.map((stage) => [stage, [] as typeof rows]),
+      );
+      for (const application of rows) {
+        statusCounts[application.status] += 1;
+        stageApplications.get(application.stage)?.push(application);
+      }
+      res.json({
+        statusCounts,
+        stages: recruiterApplicationStages.map((stage) => {
+          const stageRows = stageApplications.get(stage) ?? [];
+          return { stage, count: stageRows.length, applications: stageRows };
+        }),
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post("/recruiter/applications/compare", async (req, res, next) => {
+    const parsed = recruiterApplicationComparisonSchema.safeParse(req.body);
+    if (!parsed.success) {
+      next(createHttpError("Invalid application comparison", 400, "VALIDATION_ERROR", parsed.error.flatten()));
+      return;
+    }
+    try {
+      const userId = getUserId(req);
+      const rows = await database
+        .select({
+          applicationId: applications.id,
+          status: applications.status,
+          stage: applications.stage,
+          appliedAt: applications.createdAt,
+          aiScore: applications.aiScore,
+          aiSummary: applications.aiSummary,
+          candidate: {
+            id: candidateProfiles.id,
+            name: users.name,
+            email: users.email,
+            avatarUrl: users.avatarUrl,
+            headline: candidateProfiles.headline,
+            location: candidateProfiles.location,
+            skills: candidateProfiles.skills,
+            education: candidateProfiles.education,
+            experience: candidateProfiles.experience,
+            summary: candidateProfiles.summary,
+            yearsOfExperience: candidateProfiles.yearsOfExperience,
+          },
+          job: { id: jobs.id, title: jobs.title },
+        })
+        .from(applications)
+        .innerJoin(jobs, eq(applications.jobId, jobs.id))
+        .innerJoin(companyMembers, companyMembershipScope(userId, "applications.view"))
+        .innerJoin(candidateProfiles, eq(applications.candidateId, candidateProfiles.id))
+        .innerJoin(users, eq(candidateProfiles.userId, users.id))
+        .where(inArray(applications.id, parsed.data.applicationIds));
+      if (rows.length !== parsed.data.applicationIds.length) {
+        next(createHttpError("One or more applications were not found", 404, "APPLICATION_NOT_FOUND"));
+        return;
+      }
+
+      const byId = new Map(rows.map((row) => [row.applicationId, row]));
+      res.json({
+        applications: parsed.data.applicationIds.map((id) => {
+          const row = byId.get(id);
+          if (!row) {
+        throw createHttpError("Application comparison could not be completed", 500, "COMPARISON_FAILED");
+          }
+          return {
+            applicationId: row.applicationId,
+            status: row.status,
+            stage: row.stage,
+            appliedAt: row.appliedAt,
+            aiScore: row.aiScore === null ? null : Number(row.aiScore),
+            aiSummary: row.aiSummary,
+            candidate: {
+              ...row.candidate,
+              yearsOfExperience: row.candidate.yearsOfExperience === null
+                ? null
+                : Number(row.candidate.yearsOfExperience),
+            },
+            job: row.job,
+          };
+        }),
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  async function bulkTransition(
+    req: Express.Request,
+    applicationIds: number[],
+    transition: { nextStatus: RecruiterApplicationTransition["status"] }
+      | { nextStage: RecruiterApplicationStageTransition["stage"] },
+  ) {
+    const seen = new Set<number>();
+    const results: Array<
+      | { applicationId: number; application: Awaited<ReturnType<typeof transitionApplication>> }
+      | { applicationId: number; error: { code: string; message: string } }
+    > = [];
+    for (const applicationId of applicationIds) {
+      if (seen.has(applicationId)) {
+        results.push({
+          applicationId,
+          error: {
+            code: "DUPLICATE_APPLICATION_ID",
+            message: "Application ID appears more than once in the request",
+          },
+        });
+        continue;
+      }
+      seen.add(applicationId);
+      try {
+        const application = await transitionApplication(database, {
+          applicationId,
+          actorUserId: getUserId(req),
+          actorRole: "recruiter",
+          ...transition,
+        });
+        results.push({ applicationId, application });
+      } catch (error) {
+        const httpError = error as HttpError;
+        const statusCode = httpError.statusCode ?? 500;
+        const logger = (req as Express.Request & {
+          log?: { error: (context: unknown, message: string) => void };
+        }).log;
+        if (statusCode >= 500 && logger) {
+          logger.error({ err: error, applicationId }, "Bulk application update failed");
+        }
+        results.push({
+          applicationId,
+          error: {
+            code: httpError.code ?? "APPLICATION_UPDATE_FAILED",
+            message: statusCode >= 500 ? "Application could not be updated" : httpError.message,
+          },
+        });
+      }
+    }
+    return {
+      applications: results.flatMap((result) => "application" in result ? [result.application] : []),
+      succeededApplicationIds: results.flatMap((result) => "application" in result ? [result.applicationId] : []),
+      failedApplications: results.flatMap((result) => "error" in result
+        ? [{ applicationId: result.applicationId, ...result.error }]
+        : []),
+    };
+  }
+
+  router.patch("/recruiter/applications/bulk/status", async (req, res, next) => {
+    const parsed = recruiterBulkApplicationStatusSchema.safeParse(req.body);
+    if (!parsed.success) {
+      next(createHttpError("Invalid bulk application status", 400, "VALIDATION_ERROR", parsed.error.flatten()));
+      return;
+    }
+    try {
+      res.json(await bulkTransition(req, parsed.data.applicationIds, { nextStatus: parsed.data.status }));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.patch("/recruiter/applications/bulk/stage", async (req, res, next) => {
+    const parsed = recruiterBulkApplicationStageSchema.safeParse(req.body);
+    if (!parsed.success) {
+      next(createHttpError("Invalid bulk application stage", 400, "VALIDATION_ERROR", parsed.error.flatten()));
+      return;
+    }
+    try {
+      res.json(await bulkTransition(req, parsed.data.applicationIds, { nextStage: parsed.data.stage }));
     } catch (error) {
       next(error);
     }
@@ -163,6 +577,29 @@ export function createRecruiterApplicationsRouter(
         actorUserId: getUserId(req),
         actorRole: "recruiter",
         nextStatus: parsedBody.data.status,
+      });
+      res.json(application);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.patch("/recruiter/applications/:applicationId/stage", async (req, res, next) => {
+    const parsedParams = recruiterApplicationParamsSchema.safeParse(req.params);
+    const parsedBody = recruiterApplicationStageTransitionSchema.safeParse(req.body);
+    if (!parsedParams.success || !parsedBody.success) {
+      next(createHttpError("Invalid application stage transition", 400, "VALIDATION_ERROR", {
+        ...(parsedParams.success ? {} : { params: parsedParams.error.flatten() }),
+        ...(parsedBody.success ? {} : { body: parsedBody.error.flatten() }),
+      }));
+      return;
+    }
+    try {
+      const application = await transitionApplication(database, {
+        applicationId: parsedParams.data.applicationId,
+        actorUserId: getUserId(req),
+        actorRole: "recruiter",
+        nextStage: parsedBody.data.stage,
       });
       res.json(application);
     } catch (error) {
@@ -308,6 +745,7 @@ export function createRecruiterApplicationsRouter(
       const filters = [companyMembershipScope(userId, "applications.view")];
       if (parsed.data.jobId !== undefined) filters.push(eq(jobs.id, parsed.data.jobId));
       if (parsed.data.stage !== undefined) filters.push(eq(applications.stage, parsed.data.stage));
+      if (parsed.data.status !== undefined) filters.push(eq(applications.status, parsed.data.status));
       if (parsed.data.search) {
         const pattern = `%${parsed.data.search}%`;
         filters.push(or(
@@ -344,6 +782,7 @@ export function createRecruiterApplicationsRouter(
           skills: candidateProfiles.skills,
           yearsOfExperience: candidateProfiles.yearsOfExperience,
           latestAppliedAt: sql<Date>`max(${applications.createdAt})`,
+          applicationCount: count(applications.id),
         })
         .from(applications)
         .innerJoin(jobs, eq(applications.jobId, jobs.id))
@@ -424,11 +863,27 @@ export function createRecruiterApplicationsRouter(
         return;
       }
 
+      const candidateApplications = await database
+        .select({
+          id: applications.id,
+          status: applications.status,
+          stage: applications.stage,
+          appliedAt: applications.createdAt,
+          updatedAt: applications.updatedAt,
+          job: { id: jobs.id, title: jobs.title },
+        })
+        .from(applications)
+        .innerJoin(jobs, eq(applications.jobId, jobs.id))
+        .innerJoin(companyMembers, companyMembershipScope(userId, "applications.view"))
+        .where(eq(applications.candidateId, parsed.data.candidateId))
+        .orderBy(desc(applications.createdAt), desc(applications.id));
+
       res.json({
         ...candidate,
         yearsOfExperience: candidate.yearsOfExperience === null
           ? null
           : Number(candidate.yearsOfExperience),
+        applications: candidateApplications,
       });
     } catch (error) {
       next(error);

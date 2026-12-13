@@ -19,7 +19,7 @@ In particular, existing
 (`artifacts\api-server\src\routes\jobs.ts:45–152`), not a recruiter job
 management API.
 
-### Implementation assessment (2026-12-11)
+### Implementation assessment (2026-12-14)
 
 - **Phase 0 — Complete.** Phase 0 contracts, recruiter tenancy decisions,
   the feature flag, Zod schemas, and contract tests are implemented.
@@ -44,8 +44,17 @@ management API.
   no-match states. Search interfaces were browser-smoke-tested against a
   deterministic local API; broader two-tenant isolation UI verification
   remains outstanding.
-- **Phase 3 — Not implemented.** No recruiter applicant, candidate,
-  comparison, bulk-transition, or pipeline API is implemented.
+- **Phase 3 — Applicant-management backend implemented; recruiter UI wiring
+  remains.** Job applicant listing, detailed application reads, application
+  history and protected resumes, company-scoped candidate listing/profile,
+  pipeline aggregation, comparison, single status/stage changes, and bulk
+  status/stage mutations are implemented behind `RECRUITER_LIVE_ENABLED`.
+  Application status and stage transitions use the shared transactional
+  workflow and write audit events. Candidate visibility remains derived only
+  from applications to company-owned jobs. Screening responses and interview
+  results are not persisted by the current schema, so detail responses do not
+  invent them. Recruiter pages still need to replace mock data and add partial
+  bulk-result/event-timeline UI.
 - **Phase 4 — Not implemented.** Interview question, feedback, decision,
   reminder, and delivery-persistence models/routes are not implemented.
 - **Phase 5 — Not implemented.** Offer, conversation, message, read-receipt,
@@ -233,8 +242,8 @@ Add migrations/schema/contracts for:
 
 ### Contract conventions and endpoint set
 
-All routes below are proposals, not existing implementations. Use shared Zod
-schemas for query/params/body and response parsing, following the current
+Routes marked implemented below are live; the rest remain proposals. Use
+shared Zod schemas for query/params/body and response parsing, following the current
 `lib\api-zod\src\candidates.ts` and `jobs.ts` contract style. Prefer company
 context established by active membership (`GET /api/recruiter/context`) and
 server-side company scoping. If the user belongs to multiple companies, make
@@ -266,15 +275,34 @@ route parameter; never trust a client-supplied ID without membership check.
   `companyId`, `status`, `postedAt`, `viewCount`, and creator must be
   server-owned or transition-controlled. The API derives ownership from
   `companyId` and does not add a separate creator column.
-- `GET /api/recruiter/jobs/:jobId/applications` supports stage/status,
-  search, pagination, sort, and safe candidate summary; detail includes
-  candidate profile fields the recruiter is authorized to see, application
-  timeline, and protected resume locator.
-- `PATCH /api/recruiter/applications/:applicationId` accepts a narrow
-  stage/status transition, optional internal note/rejection reason, and
-  expected version. Use `POST /bulk` for application IDs plus one allowed
-  action; validate every target under the same company and return per-item
-  success/conflict/error.
+- Implemented: `GET /api/recruiter/jobs/:jobId/applicants` and
+  `GET /api/recruiter/applications` support status, search, pagination, and
+  sorting; the job route verifies company ownership before listing. Both
+  return application data with a safe candidate/job projection.
+- Implemented: `GET /api/recruiter/applications/:applicationId` returns the
+  authorized candidate/job projection, submitted cover letter, application
+  status/stage, internal notes and stored AI evaluation when present,
+  interview records, event history, and a protected resume locator. The
+  existing `GET .../:applicationId/events` and `GET .../:applicationId/resume`
+  routes remain company-scoped. Screening responses and interview results
+  are omitted because no such records are stored in the current schema.
+- Implemented: `PATCH /api/recruiter/applications/:applicationId/status`
+  accepts `{ "status": ... }`; `PATCH
+  /api/recruiter/applications/:applicationId/stage` accepts
+  `{ "stage": ... }`. Both use the shared transition workflow, enforce
+  lifecycle rules, and append an event in the same transaction.
+- Implemented: `PATCH /api/recruiter/applications/bulk/status` accepts
+  `{ "applicationIds": [...], "status": ... }`; `PATCH
+  /api/recruiter/applications/bulk/stage` accepts
+  `{ "applicationIds": [...], "stage": ... }`. Each unique application is
+  authorized and transitioned independently; successful updates commit with
+  their audit event, failures are reported per ID, and later IDs still run.
+  The first occurrence of a repeated ID is processed and each later
+  occurrence returns `DUPLICATE_APPLICATION_ID`.
+- Implemented: `POST /api/recruiter/applications/compare` accepts 2–10 unique
+  application IDs. Every item must be company-authorized or the request
+  returns `404`; output order matches request order and includes a normalized
+  candidate/application/job projection.
 - `GET /api/recruiter/candidates` and `/:candidateId` must not become an
   unscoped directory of every user/candidate. Restrict results to company
   applications only. Comparison receives only authorized application IDs,
@@ -282,9 +310,14 @@ route parameter; never trust a client-supplied ID without membership check.
 
 **Pipeline, dashboard, analytics**
 
-- `GET /api/recruiter/pipeline?jobId=&stage=&page=&limit=` returns stage groups
-  and application identifiers; counts are computed from the same authorized
-  filter.
+- Implemented: `GET /api/recruiter/pipeline` (optionally `?jobId=`) returns
+  application counts by status and stage groups containing the authorized
+  application summaries. A supplied job ID is validated against active
+  company membership. The current pipeline response includes every matching
+  application; pagination/virtualized stage loading is a follow-up if company
+  volumes require it.
+- `GET /api/recruiter/pipeline?stage=&page=&limit=` may add stage filtering
+  and pagination after the UI contract is defined.
 - `GET /api/recruiter/dashboard` returns documented count/time-window
   summaries and recent records; `GET /api/recruiter/reports` accepts
   validated date range, job, and grouping. Use server aggregation; never trust
@@ -698,22 +731,24 @@ authorization/UI verification.
 
 ### Phase 3 — Applications, candidates, and pipeline
 
-**Status: Application audit history and company-scoped APIs implemented;
-recruiter UI and remaining pipeline actions are not started.**
+**Status: Applicant-management backend implemented; recruiter UI integration
+remains in progress.**
 
 1. [x] Add application event history, a centralized transition service, and
    protected candidate/resume projections. Candidate visibility is derived
    exclusively from applications to company-owned jobs; no sourced-lead or
    global-candidate access was added.
-2. Implement job applicants, application detail, candidate list/profile,
+2. [x] Implement job applicants, application detail, candidate list/profile,
    pipeline, comparison, single and bulk mutations.
 3. Wire dashboard job/application counts and replace all candidate/job/app
    fixture lookup in the corresponding pages.
 4. Add partial bulk result UI, stale-state recovery, and event timeline.
 
-**Exit:** recruiter can review authorized applicants and persist/audit all
-pipeline actions; no candidate detail or cross-company application history is
-accessible unless the candidate applied to an authorized company job.
+**Backend exit:** recruiter APIs review authorized applicants and persist/audit
+status and stage actions; no candidate detail or cross-company application
+history is accessible unless the candidate applied to an authorized company
+job. The complete phase exit remains pending frontend wiring and broader
+two-tenant UI/E2E verification.
 
 ### Phase 4 — Interviews and completion
 

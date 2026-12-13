@@ -139,6 +139,29 @@ export const recruiterApplicationParamsSchema = z
   })
   .strict();
 
+export const recruiterApplicationStatuses = [
+  "applied",
+  "reviewing",
+  "shortlisted",
+  "interviewing",
+  "offered",
+  "rejected",
+  "withdrawn",
+] as const;
+
+export const recruiterApplicationStages = [
+  "applied",
+  "screening",
+  "interview",
+  "decision",
+  "offer",
+  "hired",
+  "rejected",
+] as const;
+
+const recruiterApplicationStatusSchema = z.enum(recruiterApplicationStatuses);
+const recruiterApplicationStageSchema = z.enum(recruiterApplicationStages);
+
 export const recruiterApplicationEventQuerySchema = z
   .object({
     page: z.coerce.number().int().min(1).default(1),
@@ -148,33 +171,61 @@ export const recruiterApplicationEventQuerySchema = z
 
 export const recruiterApplicationTransitionSchema = z
   .object({
-    status: z.enum([
-      "applied",
-      "reviewing",
-      "shortlisted",
-      "interviewing",
-      "offered",
-      "rejected",
-      "withdrawn",
-    ]),
+    status: recruiterApplicationStatusSchema,
   })
+  .strict();
+
+export const recruiterApplicationStageTransitionSchema = z
+  .object({ stage: recruiterApplicationStageSchema })
   .strict();
 
 export const recruiterApplicationListQuerySchema = z
   .object({
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(20),
-    status: z.enum([
-      "applied",
-      "reviewing",
-      "shortlisted",
-      "interviewing",
-      "offered",
-      "rejected",
-      "withdrawn",
-    ]).optional(),
+    status: recruiterApplicationStatusSchema.optional(),
     jobId: z.coerce.number().int().positive().optional(),
+    search: z.string().trim().max(200).optional(),
+    sortBy: z.enum(["appliedAt", "updatedAt", "name"]).default("appliedAt"),
+    sortOrder: z.enum(["asc", "desc"]).default("desc"),
   })
+  .strict();
+
+export const recruiterJobApplicantsParamsSchema = z
+  .object({ jobId: z.coerce.number().int().positive() })
+  .strict();
+
+export const recruiterBulkApplicationStatusSchema = z
+  .object({
+    applicationIds: z.array(z.number().int().positive()).min(1).max(100),
+    status: recruiterApplicationStatusSchema,
+  })
+  .strict();
+
+export const recruiterBulkApplicationStageSchema = z
+  .object({
+    applicationIds: z.array(z.number().int().positive()).min(1).max(100),
+    stage: recruiterApplicationStageSchema,
+  })
+  .strict();
+
+export const recruiterApplicationComparisonSchema = z
+  .object({
+    applicationIds: z.array(z.number().int().positive()).min(2).max(10),
+  })
+  .strict()
+  .superRefine(({ applicationIds }, context) => {
+    if (new Set(applicationIds).size !== applicationIds.length) {
+      context.addIssue({
+        code: "custom",
+        path: ["applicationIds"],
+        message: "Application IDs must be unique",
+      });
+    }
+  });
+
+export const recruiterPipelineQuerySchema = z
+  .object({ jobId: z.coerce.number().int().positive().optional() })
   .strict();
 
 const recruiterJobFields = {
@@ -391,8 +442,9 @@ export const recruiterCandidateListQuerySchema = z
     search: z.string().trim().max(200).optional(),
     jobId: z.coerce.number().int().positive().optional(),
     stage: z
-      .enum(["applied", "screening", "interview", "decision", "offer", "hired", "rejected"])
+      .enum(recruiterApplicationStages)
       .optional(),
+    status: recruiterApplicationStatusSchema.optional(),
     sortBy: z.enum(["appliedAt", "updatedAt", "name"]).default("appliedAt"),
     sortOrder: z.enum(["asc", "desc"]).default("desc"),
   })
@@ -432,7 +484,13 @@ export type RecruiterJobParams = z.infer<typeof recruiterJobParamsSchema>;
 export type RecruiterApplicationParams = z.infer<typeof recruiterApplicationParamsSchema>;
 export type RecruiterApplicationEventQuery = z.infer<typeof recruiterApplicationEventQuerySchema>;
 export type RecruiterApplicationTransition = z.infer<typeof recruiterApplicationTransitionSchema>;
+export type RecruiterApplicationStageTransition = z.infer<typeof recruiterApplicationStageTransitionSchema>;
 export type RecruiterApplicationListQuery = z.infer<typeof recruiterApplicationListQuerySchema>;
+export type RecruiterJobApplicantsParams = z.infer<typeof recruiterJobApplicantsParamsSchema>;
+export type RecruiterBulkApplicationStatus = z.infer<typeof recruiterBulkApplicationStatusSchema>;
+export type RecruiterBulkApplicationStage = z.infer<typeof recruiterBulkApplicationStageSchema>;
+export type RecruiterApplicationComparison = z.infer<typeof recruiterApplicationComparisonSchema>;
+export type RecruiterPipelineQuery = z.infer<typeof recruiterPipelineQuerySchema>;
 export type RecruiterJobCreate = z.infer<typeof recruiterJobCreateSchema>;
 export type RecruiterJobUpdate = z.infer<typeof recruiterJobUpdateSchema>;
 export type RecruiterJobListQuery = z.infer<typeof recruiterJobListQuerySchema>;
