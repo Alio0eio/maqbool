@@ -1,5 +1,5 @@
 import React from "react";
-import { Candidate, RankedApplication } from "@workspace/api-client-react";
+import type { RecruiterCandidate } from "@/lib/recruiter-api";
 import { CardContent } from "@workspace/design-system/card";
 import { Avatar, AvatarFallback, AvatarImage } from "@workspace/design-system/avatar";
 import { Badge } from "@workspace/design-system/badge";
@@ -11,16 +11,20 @@ import { Link } from "wouter";
 import { cn } from "@workspace/design-system/utils";
 
 interface CandidateCardProps {
-  candidate: Candidate;
-  application?: RankedApplication | any;
+  candidate: RecruiterCandidate;
+  application?: {
+    aiScore?: number | null;
+    aiSummary?: string | null;
+    status?: string;
+    createdAt?: string;
+  };
   className?: string;
   saved?: boolean;
   onToggleSave?: () => void;
 }
 
 export function CandidateCard({ candidate, application, className, saved, onToggleSave }: CandidateCardProps) {
-  const currentExp = candidate.experience?.find(e => e.current) || candidate.experience?.[0];
-  const expTitle = currentExp ? `${currentExp.title} at ${currentExp.company}` : candidate.headline;
+  const expTitle = candidate.headline;
 
   return (
     <ViewfinderCard className={cn("overflow-hidden group", className)}>
@@ -47,7 +51,7 @@ export function CandidateCard({ candidate, application, className, saved, onTogg
             </div>
             
             <div className="flex items-center gap-1 shrink-0">
-              {application?.aiScore !== undefined && (
+              {application?.aiScore != null && (
                 <MatchScoreBadge score={application.aiScore} />
               )}
               {onToggleSave && (
@@ -71,10 +75,10 @@ export function CandidateCard({ candidate, application, className, saved, onTogg
                 {candidate.location}
               </div>
             )}
-            {candidate.yearsOfExp && (
+            {candidate.yearsOfExperience != null && (
               <div className="flex items-center gap-1.5">
                 <Briefcase className="w-3.5 h-3.5" />
-                {candidate.yearsOfExp} YOE
+                {candidate.yearsOfExperience} YOE
               </div>
             )}
             {application?.status && (
@@ -106,7 +110,7 @@ export function CandidateCard({ candidate, application, className, saved, onTogg
         <div className="bg-surface-subtle/60 px-5 py-3 border-t border-border/60 flex items-center justify-between group-hover:bg-primary/[0.05] transition-colors">
           <div className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
             <FileText className="w-3.5 h-3.5" />
-            Applied {new Date(application?.createdAt || candidate.createdAt || Date.now()).toLocaleDateString()}
+            Applied {new Date(application?.createdAt || candidate.latestAppliedAt).toLocaleDateString()}
           </div>
           <Link href={`/recruiter/candidates/${candidate.id}`}>
             <Button variant="ghost" size="sm" className="h-7 text-xs font-semibold gap-1 text-primary hover:bg-primary/10 -mr-2">

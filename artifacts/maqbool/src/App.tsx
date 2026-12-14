@@ -28,6 +28,7 @@ import ApplyFlow from '@/pages/candidate/apply-flow';
 import CandidateInterview from '@/pages/candidate/interview';
 import CreateJobFlow from '@/pages/recruiter/create-job';
 import JobApplicants from '@/pages/recruiter/job-applicants';
+import RecruiterApplicationDetail from '@/pages/recruiter/application-detail';
 import CandidateProfile from '@/pages/recruiter/candidate-profile';
 import PipelineKanban from '@/pages/recruiter/pipeline';
 import RecruiterInterviews from '@/pages/recruiter/interviews';
@@ -81,6 +82,7 @@ function App() {
                   <Route path="/recruiter/jobs/:id/applicants/bulk" component={BulkSelection} />
                   <Route path="/recruiter/jobs/:id/applicants/compare" component={CandidateComparison} />
                   <Route path="/recruiter/jobs/:id/applicants" component={JobApplicants} />
+                  <Route path="/recruiter/applications/:id" component={RecruiterApplicationDetail} />
                   <Route path="/recruiter/jobs" component={RecruiterJobs} />
                   <Route path="/recruiter/candidates/:id" component={CandidateProfile} />
                   <Route path="/recruiter/candidates" component={RecruiterCandidates} />

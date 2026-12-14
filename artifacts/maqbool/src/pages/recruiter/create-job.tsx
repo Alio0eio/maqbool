@@ -277,6 +277,7 @@ export default function CreateJobFlow() {
       }
 
       await queryClient.invalidateQueries({ queryKey: ['recruiter-jobs'] });
+      await queryClient.invalidateQueries({ queryKey: ['recruiter-dashboard'] });
       return savedJob;
     } finally {
       saveInProgress.current = false;
@@ -350,6 +351,7 @@ export default function CreateJobFlow() {
         ? await publishRecruiterJob(savedJob.id, savedJob.version)
         : savedJob;
       await queryClient.invalidateQueries({ queryKey: ['recruiter-jobs'] });
+      await queryClient.invalidateQueries({ queryKey: ['recruiter-dashboard'] });
       toast({
         title: savedJob.status === 'draft' ? 'Job published' : 'Changes saved',
         description: savedJob.status === 'draft'

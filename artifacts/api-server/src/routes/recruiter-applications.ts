@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { and, asc, count, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, ilike, inArray, notInArray, or, sql } from "drizzle-orm";
 import {
   applicationEvents,
   applications,
@@ -89,6 +89,7 @@ export function createRecruiterApplicationsRouter(
   ) {
     const filters = [companyMembershipScope(userId, "applications.view")];
     if (query.status !== undefined) filters.push(eq(applications.status, query.status));
+    if (query.stage !== undefined) filters.push(eq(applications.stage, query.stage));
     if (jobId !== undefined) filters.push(eq(jobs.id, jobId));
     else if (query.jobId !== undefined) filters.push(eq(jobs.id, query.jobId));
     if (query.search) {
@@ -121,6 +122,8 @@ export function createRecruiterApplicationsRouter(
         createdAt: applications.createdAt,
         updatedAt: applications.updatedAt,
         coverLetter: applications.coverLetter,
+        aiScore: applications.aiScore,
+        aiSummary: applications.aiSummary,
         candidate: {
           id: candidateProfiles.id,
           name: users.name,
@@ -148,6 +151,7 @@ export function createRecruiterApplicationsRouter(
     return {
       applications: items.map((item) => ({
         ...item,
+        aiScore: item.aiScore === null ? null : Number(item.aiScore),
         candidate: {
           ...item.candidate,
           yearsOfExperience: item.candidate.yearsOfExperience === null
@@ -163,6 +167,72 @@ export function createRecruiterApplicationsRouter(
       },
     };
   }
+
+  router.get("/recruiter/dashboard", async (req, res, next) => {
+    try {
+      const userId = getUserId(req);
+      const authorizedScope = companyMembershipScope(userId, "applications.view");
+      const [{ total: activeJobs }] = await database
+        .select({ total: count() })
+        .from(jobs)
+        .innerJoin(companyMembers, authorizedScope)
+        .where(eq(jobs.status, "published"));
+      const [{ total: totalApplications }] = await database
+        .select({ total: count() })
+        .from(applications)
+        .innerJoin(jobs, eq(applications.jobId, jobs.id))
+        .innerJoin(companyMembers, authorizedScope);
+      const [{ total: totalCandidates }] = await database
+        .select({ total: sql<number>`count(distinct ${applications.candidateId})` })
+        .from(applications)
+        .innerJoin(jobs, eq(applications.jobId, jobs.id))
+        .innerJoin(companyMembers, authorizedScope);
+      const [{ total: pendingReviews }] = await database
+        .select({ total: count() })
+        .from(applications)
+        .innerJoin(jobs, eq(applications.jobId, jobs.id))
+        .innerJoin(companyMembers, authorizedScope)
+        .where(inArray(applications.status, ["applied", "reviewing"]));
+      const [{ total: openOffers }] = await database
+        .select({ total: count() })
+        .from(applications)
+        .innerJoin(jobs, eq(applications.jobId, jobs.id))
+        .innerJoin(companyMembers, authorizedScope)
+        .where(eq(applications.status, "offered"));
+      const [{ total: scheduledInterviews }] = await database
+        .select({ total: count() })
+        .from(interviews)
+        .innerJoin(applications, eq(interviews.applicationId, applications.id))
+        .innerJoin(jobs, eq(applications.jobId, jobs.id))
+        .innerJoin(companyMembers, authorizedScope)
+        .where(and(
+          gte(interviews.scheduledAt, new Date()),
+          notInArray(interviews.status, ["completed", "cancelled"]),
+        ));
+      const stageCounts = await database
+        .select({ stage: applications.stage, total: count() })
+        .from(applications)
+        .innerJoin(jobs, eq(applications.jobId, jobs.id))
+        .innerJoin(companyMembers, authorizedScope)
+        .groupBy(applications.stage);
+      const pipelineByStage = Object.fromEntries(
+        recruiterApplicationStages.map((stage) => [stage, 0]),
+      ) as Record<(typeof recruiterApplicationStages)[number], number>;
+      for (const row of stageCounts) pipelineByStage[row.stage] = Number(row.total);
+
+      res.json({
+        activeJobs: Number(activeJobs),
+        totalApplications: Number(totalApplications),
+        totalCandidates: Number(totalCandidates),
+        pendingReviews: Number(pendingReviews),
+        scheduledInterviews: Number(scheduledInterviews),
+        openOffers: Number(openOffers),
+        pipelineByStage,
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
 
   async function ownsReadableJob(userId: number, jobId: number): Promise<boolean> {
     const [job] = await database
@@ -746,6 +816,10 @@ export function createRecruiterApplicationsRouter(
       if (parsed.data.jobId !== undefined) filters.push(eq(jobs.id, parsed.data.jobId));
       if (parsed.data.stage !== undefined) filters.push(eq(applications.stage, parsed.data.stage));
       if (parsed.data.status !== undefined) filters.push(eq(applications.status, parsed.data.status));
+      if (parsed.data.activeOnly) {
+        filters.push(notInArray(applications.status, ["rejected", "withdrawn"]));
+        filters.push(notInArray(applications.stage, ["hired", "rejected"]));
+      }
       if (parsed.data.search) {
         const pattern = `%${parsed.data.search}%`;
         filters.push(or(
@@ -870,6 +944,8 @@ export function createRecruiterApplicationsRouter(
           stage: applications.stage,
           appliedAt: applications.createdAt,
           updatedAt: applications.updatedAt,
+          aiScore: applications.aiScore,
+          aiSummary: applications.aiSummary,
           job: { id: jobs.id, title: jobs.title },
         })
         .from(applications)
@@ -883,7 +959,10 @@ export function createRecruiterApplicationsRouter(
         yearsOfExperience: candidate.yearsOfExperience === null
           ? null
           : Number(candidate.yearsOfExperience),
-        applications: candidateApplications,
+        applications: candidateApplications.map((application) => ({
+          ...application,
+          aiScore: application.aiScore === null ? null : Number(application.aiScore),
+        })),
       });
     } catch (error) {
       next(error);

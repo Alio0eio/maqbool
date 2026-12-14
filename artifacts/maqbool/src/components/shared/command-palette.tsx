@@ -10,8 +10,8 @@ import {
   CommandSeparator,
 } from "@workspace/design-system/command";
 import { useAuth } from "@/lib/auth";
-import { MOCK_CANDIDATES } from "@/lib/mock-data";
-import { useRecruiterJobSearch } from "@/lib/recruiter-api";
+import { getRecruiterCandidates, useRecruiterContext, useRecruiterJobSearch } from "@/lib/recruiter-api";
+import { useQuery } from "@tanstack/react-query";
 import {
   LayoutDashboard,
   Briefcase,
@@ -53,7 +53,20 @@ export function CommandPalette() {
   const [search, setSearch] = useState("");
   const [, setLocation] = useLocation();
   const { role } = useAuth();
+  const context = useRecruiterContext();
+  const companyId = context.data?.activeCompany?.id;
   const jobsQuery = useRecruiterJobSearch(search, open && role === "recruiter");
+  const candidatesQuery = useQuery({
+    queryKey: ["recruiter-candidates", context.data?.user.id, companyId, {
+      page: 1, limit: 6, search: search.trim(),
+    }],
+    queryFn: ({ signal }) => getRecruiterCandidates({
+      page: 1,
+      limit: 6,
+      search: search.trim(),
+    }, signal),
+    enabled: open && role === "recruiter" && Boolean(search.trim()) && companyId !== undefined,
+  });
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -140,12 +153,29 @@ export function CommandPalette() {
             </CommandGroup>
             <CommandSeparator />
             <CommandGroup heading="Candidates">
-              {MOCK_CANDIDATES.slice(0, 6).map((c) => (
-                <CommandItem key={c.id} onSelect={() => go(`/recruiter/candidates/${c.id}`)}>
-                  <Users className="mr-2 h-4 w-4" />
-                  {c.name}
+              {!search.trim() ? (
+                <CommandItem disabled value="search candidates">Type to search authorized candidates.</CommandItem>
+              ) : candidatesQuery.isPending || candidatesQuery.isFetching ? (
+                <CommandItem disabled value={search} className="text-muted-foreground" role="status">
+                  <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  Searching candidates…
                 </CommandItem>
-              ))}
+              ) : candidatesQuery.isError ? (
+                <CommandItem value={`retry candidates ${search}`} onSelect={() => void candidatesQuery.refetch()}>
+                  Retry candidate search: {candidatesQuery.error instanceof Error ? candidatesQuery.error.message : "request failed"}
+                </CommandItem>
+              ) : candidatesQuery.data?.candidates.length ? (
+                candidatesQuery.data.candidates.map((candidate) => (
+                  <CommandItem key={candidate.id} onSelect={() => go(`/recruiter/candidates/${candidate.id}`)}>
+                    <Users className="mr-2 h-4 w-4" />
+                    {candidate.name}
+                  </CommandItem>
+                ))
+              ) : (
+                <CommandItem disabled value={`no candidates ${search}`} className="text-muted-foreground">
+                  No authorized candidates match “{search.trim()}”.
+                </CommandItem>
+              )}
             </CommandGroup>
           </>
         )}

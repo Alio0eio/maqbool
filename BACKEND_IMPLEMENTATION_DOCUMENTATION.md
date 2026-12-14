@@ -1150,6 +1150,56 @@ detail/resume protection, pagination/filter/sort validation, pipeline counts,
 comparison authorization, valid/invalid transitions, event recording,
 partial bulk failures, duplicate IDs, and concurrent transitions.
 
+## 3.27 Recruiter Dashboard and Record-Page API Integration
+
+The recruiter dashboard uses `GET /api/recruiter/dashboard`. It returns
+`activeJobs`, `totalApplications`, distinct `totalCandidates`,
+`pendingReviews`, upcoming `scheduledInterviews`, `openOffers`, and
+`pipelineByStage`. Counts are database aggregates over every company for
+which the authenticated recruiter has an active membership with
+`applications.view`; they are not derived from a paginated list response.
+Pending review means applications with status `applied` or `reviewing`.
+Scheduled interviews are future scheduled interviews excluding completed and
+cancelled records. All stage keys are returned, including zero-count stages.
+The recruiter router remains behind `RECRUITER_LIVE_ENABLED`.
+
+The dashboard, candidate directory/profile and command-palette search, job
+list, job applicants, application detail, pipeline, comparison, and supported
+bulk actions use the authenticated API client, Zod response validation, and
+React Query. Search and pagination are passed to their existing
+company-scoped endpoints.
+Application mutations invalidate dashboard, pipeline, application, and
+candidate query families; job authoring invalidates recruiter job/dashboard
+queries. Invalid IDs show not-found states, while API failures show explicit
+errors and retry actions. No production fixture fallback is used.
+
+Candidate visibility remains application-derived: recruiter candidate list
+and profile projections only include candidates with applications to jobs in
+authorized companies. Resume downloads continue through the existing
+protected application-resume endpoint. No global-candidate or sourced-lead
+endpoint was introduced. The application detail and final-decision pages
+consume the protected application detail endpoint; decision/offer buttons
+remain disabled because offer delivery and final-decision APIs do not exist.
+
+Interview listing/scheduling, interview question/feedback persistence,
+messaging, offer creation/delivery, and event-backed activity feeds remain
+backend dependencies. Interview list, question, feedback, and decision screens
+display explicit unavailable states rather than fixture interview/application/
+candidate records or simulated decisions. Interview question/feedback
+workflows and notifications still require their own authorized endpoints and
+are not represented as persisted functionality.
+Reports display available aggregate data only; unsupported metrics are not
+fabricated.
+Unused recruiter job, candidate, application, interview, dashboard-stat, and
+interview-question fixture arrays and their record types were removed from the
+frontend mock-data module after their consumers were migrated or gated.
+
+Dashboard route coverage is in
+`artifacts/api-server/src/recruiter-applications.test.ts`. Validation for this
+implementation: all 129 API-server tests passed, workspace typechecking
+passed, and the recruiter frontend production build passed. Vite emitted
+existing sourcemap-resolution notices and a large-chunk warning.
+
 ## 4. Completion Boundary Through Phase 4.3.4
 
 ### Completed
@@ -1180,12 +1230,15 @@ partial bulk failures, duplicate IDs, and concurrent transitions.
 - Recruiter job applicant listing, application detail, company-scoped
   candidate list/profile, pipeline aggregation, candidate comparison, and
   single/bulk status and stage mutations.
+- Recruiter dashboard aggregate counts and the supported candidate, job,
+  application, pipeline, comparison, and bulk-action page integrations,
+  including the recruiter application detail route.
 
 ### Not yet implemented
 
-The following tasks remain planned in the implementation plan:
-
-- Later candidate, recruiter, interview, AI, notification, admin, testing, deployment, and API documentation work
+Interview scheduling and feedback, offer creation/delivery, recruiter
+messaging, event-backed recruiter activity, extended report aggregates,
+billing, and broader tenant-isolation end-to-end verification remain planned.
 
 ## 5. Source Reference
 
@@ -1456,14 +1509,12 @@ pnpm --filter @workspace/api-server typecheck
 pnpm --filter @workspace/api-server test
 ```
 
-The API server test suite currently passes 117 tests and API Zod/API server
-typechecks pass. The migration was generated but not applied to a live
-database; deployers must apply pending migrations before enabling recruiter
-job authoring. The
-recruiter frontend remains fixture/local-state based and needs to call the
-endpoints above, persist `expectedVersion`, handle `409` conflicts and
-structured `422` errors, and reload drafts and screening questions from the
-server. No frontend files were changed.
+At the time of this Phase 2 backend implementation, the API server suite
+passed 117 tests and API Zod/API server typechecks passed. The migration was
+generated but not applied to a live database; deployers must apply pending
+migrations before enabling recruiter job authoring. The job authoring UI was
+subsequently wired to these endpoints; current recruiter UI integrations and
+validation are documented in Section 3.27.
 
 ## 10. Application Event History and Protected Recruiter Projections
 
@@ -1530,8 +1581,10 @@ ownership, candidate-role denial, and manipulated IDs. Existing candidate
 application and submission tests verify preserved API behavior and creation
 events.
 
-The migration was generated and its Drizzle snapshot/journal were updated. It
-was not applied to a live database because no isolated migration database was
-provided; apply pending migrations before deploying these routes. The
-recruiter frontend and the remaining pipeline, bulk mutation, comparison, and
-event-timeline UI work remain outside this implementation.
+The migration was generated and its Drizzle snapshot/journal were updated.
+After a missing-table error in the configured local/development environment,
+`pnpm --filter @workspace/db run push` completed successfully on 2026-12-14;
+`public.application_events` was verified to exist afterward. Apply pending
+migrations separately to any other target database before deploying these
+routes. Recruiter API and UI integration added after this historical
+implementation is recorded in Section 3.27.

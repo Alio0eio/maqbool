@@ -1,10 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { motion } from "framer-motion";
-import { MOCK_APPLICATIONS, MOCK_CANDIDATES, MOCK_JOBS } from "@/lib/mock-data";
 import { Avatar, AvatarFallback, AvatarImage } from "@workspace/design-system/avatar";
 import { CardContent } from "@workspace/design-system/card";
-import { MatchScoreBadge } from "@/components/shared/badges";
 import { PageHeader } from "@/components/shared/page-header";
 import { ViewfinderCard } from "@/components/shared/viewfinder-card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@workspace/design-system/select";
@@ -12,7 +10,11 @@ import { ScrollArea, ScrollBar } from "@workspace/design-system/scroll-area";
 import { cn } from "@workspace/design-system/utils";
 import { Inbox, MoreHorizontal } from "lucide-react";
 import { Link, useSearchParams } from "wouter";
-import type { Application, Candidate } from "@workspace/api-client-react";
+import { useQuery } from "@tanstack/react-query";
+import { ApiError } from "@workspace/api-client-react";
+import { getRecruiterPipeline, useRecruiterApplicationStageMutation, useRecruiterContext, type RecruiterPipeline } from "@/lib/recruiter-api";
+import { toast } from "@workspace/design-system/hooks/use-toast";
+import { Button } from "@workspace/design-system/button";
 
 const STAGES = ["applied", "screening", "interview", "decision", "offer", "hired", "rejected"];
 
@@ -32,9 +34,11 @@ const STAGE_META: Record<string, { dot: string; bar: string; label: string }> = 
 // this is what keeps a plain tap on the name link or the kebab menu working.
 const DRAG_THRESHOLD_PX = 8;
 
+type PipelineApplication = RecruiterPipeline["stages"][number]["applications"][number];
+
 interface DragState {
-  app: Application;
-  candidate: Candidate;
+  app: PipelineApplication;
+  candidate: PipelineApplication["candidate"];
   originStage: string;
   pointerId: number;
   /** Where inside the card the pointer grabbed it, so the ghost keeps that
@@ -51,32 +55,32 @@ export default function PipelineKanban() {
   const [selectedJobId, setSelectedJobId] = useState<number | "all">("all");
   const [searchParams] = useSearchParams();
   const columnRefs = useRef<Partial<Record<string, HTMLDivElement>>>({});
-
-  // Stage moves are local-only (this is a mock/demo dataset with no write
-  // API) — dropping a card into a new column records an override here rather
-  // than mutating the shared MOCK_APPLICATIONS array.
-  const [stageOverrides, setStageOverrides] = useState<Record<number, string>>({});
+  const context = useRecruiterContext();
+  const companyId = context.data?.activeCompany?.id;
+  const pipelineQuery = useQuery({
+    queryKey: ["recruiter-pipeline", context.data?.user.id, companyId],
+    queryFn: ({ signal }) => getRecruiterPipeline(undefined, signal),
+    enabled: companyId !== undefined,
+  });
+  const stageMutation = useRecruiterApplicationStageMutation();
   const drag = useRef<DragState | null>(null);
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [ghostPos, setGhostPos] = useState({ x: 0, y: 0 });
   const [hoverStage, setHoverStage] = useState<string | null>(null);
 
-  function effectiveStage(a: Application) {
-    return stageOverrides[a.id] ?? (a.status === "rejected" ? "rejected" : a.stage);
-  }
-
-  // Jobs that actually have applications in the pipeline — derived from real
-  // mock data instead of a hardcoded list that can drift out of sync.
+  const allApplications = useMemo(
+    () => pipelineQuery.data?.stages.flatMap((stage) => stage.applications) ?? [],
+    [pipelineQuery.data],
+  );
   const jobOptions = useMemo(() => {
-    const ids = Array.from(new Set(MOCK_APPLICATIONS.map((a) => a.jobId)));
-    return ids
-      .map((id) => MOCK_JOBS.find((j) => j.id === id))
-      .filter((j): j is NonNullable<typeof j> => Boolean(j));
-  }, []);
-
+    const jobs = new Map<number, PipelineApplication["job"]>();
+    for (const application of allApplications) jobs.set(application.job.id, application.job);
+    return Array.from(jobs.values()).sort((left, right) => left.title.localeCompare(right.title));
+  }, [allApplications]);
   const applications = selectedJobId === "all"
-    ? MOCK_APPLICATIONS
-    : MOCK_APPLICATIONS.filter(a => a.jobId === selectedJobId);
+    ? allApplications
+    : allApplications.filter((application) => application.job.id === selectedJobId);
+  const effectiveStage = (application: PipelineApplication) => application.stage;
 
   // `/recruiter/pipeline?stage=Applied` (linked from the dashboard's Pipeline
   // Health tiles) should land on and highlight that column, not just navigate here.
@@ -105,7 +109,7 @@ export default function PipelineKanban() {
     return null;
   }
 
-  function handlePointerDown(e: React.PointerEvent<HTMLDivElement>, app: Application, candidate: Candidate) {
+  function handlePointerDown(e: React.PointerEvent<HTMLDivElement>, app: PipelineApplication, candidate: PipelineApplication["candidate"]) {
     if (e.button !== 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
     try {
@@ -149,7 +153,12 @@ export default function PipelineKanban() {
     if (d.active) {
       const dropStage = stageAtPoint(e.clientX, e.clientY);
       if (dropStage && dropStage !== d.originStage) {
-        setStageOverrides((prev) => ({ ...prev, [d.app.id]: dropStage }));
+        void stageMutation.mutateAsync({ applicationId: d.app.applicationId, stage: dropStage })
+          .catch((error: unknown) => toast({
+            title: "Couldn't move application",
+            description: error instanceof Error ? error.message : "Please try again.",
+            variant: "destructive",
+          }));
       }
     }
     drag.current = null;
@@ -159,11 +168,26 @@ export default function PipelineKanban() {
 
   const isDragging = dragState !== null;
 
+  if (pipelineQuery.isPending) {
+    return <p role="status" className="py-12 text-center text-sm text-muted-foreground">Loading pipeline…</p>;
+  }
+  if (pipelineQuery.isError) {
+    const message = pipelineQuery.error instanceof ApiError || pipelineQuery.error instanceof Error
+      ? pipelineQuery.error.message
+      : "Please try again.";
+    return (
+      <div className="py-12 text-center space-y-3">
+        <p role="alert" className="text-sm text-destructive">We couldn’t load the pipeline. {message}</p>
+        <Button variant="outline" onClick={() => void pipelineQuery.refetch()}>Retry</Button>
+      </div>
+    );
+  }
+
   return (
     <div className="h-full flex flex-col animate-in fade-in slide-in-from-bottom-4 duration-500">
       <PageHeader
         title="Interview Pipeline"
-        eyebrow={`${applications.length} candidates · ${STAGES.length} stages`}
+        eyebrow={`${applications.length} applications · ${STAGES.length} stages`}
         description="Track candidates across all stages — drag a card to move it."
         className="mb-6"
         actions={
@@ -186,7 +210,7 @@ export default function PipelineKanban() {
           <ScrollBar orientation="horizontal" />
           <div className="flex gap-4 h-full min-h-[500px] items-start pb-4">
             {STAGES.map(stage => {
-              const stageApps = applications.filter(a => effectiveStage(a) === stage);
+              const stageApps = applications.filter((application) => effectiveStage(application) === stage);
               const isHighlighted = stage === highlightedStage;
               const isDropTarget = isDragging && hoverStage === stage;
 
@@ -227,14 +251,13 @@ export default function PipelineKanban() {
                       </div>
                     ) : (
                       <div className="space-y-3">
-                        {stageApps.map(app => {
-                          const candidate = MOCK_CANDIDATES.find(c => c.id === app.candidateId);
-                          if (!candidate) return null;
-                          const isBeingDragged = dragState?.app.id === app.id;
+                        {stageApps.map((app) => {
+                          const candidate = app.candidate;
+                          const isBeingDragged = dragState?.app.applicationId === app.applicationId;
 
                           return (
                             <ViewfinderCard
-                              key={app.id}
+                              key={app.applicationId}
                               initial={{ opacity: 0, scale: 0.94 }}
                               animate={{ opacity: isBeingDragged ? 0 : 1, scale: 1 }}
                               transition={{ type: "spring", bounce: 0, duration: 0.3 }}
@@ -256,7 +279,7 @@ export default function PipelineKanban() {
                                         <h4 className="font-semibold text-[13.5px] text-foreground hover:text-primary transition-colors line-clamp-1">{candidate.name}</h4>
                                       </Link>
                                       <div className="text-[12px] text-muted-foreground line-clamp-1">
-                                        {app.job?.title || "Role"}
+                                        {app.job.title}
                                       </div>
                                     </div>
                                   </div>
@@ -265,11 +288,6 @@ export default function PipelineKanban() {
                                   </button>
                                 </div>
 
-                                {app.aiScore && (
-                                  <div className="flex items-center justify-between border-t border-border/60 pt-3 mt-3">
-                                    <MatchScoreBadge score={app.aiScore} size="sm" />
-                                  </div>
-                                )}
                               </CardContent>
                             </ViewfinderCard>
                           );
@@ -301,21 +319,16 @@ export default function PipelineKanban() {
             <CardContent className="p-4">
               <div className="flex items-center gap-2 min-w-0">
                 <Avatar className="w-8 h-8 ring-2 ring-white shadow-[0_0_0_1px_hsl(var(--border))] shrink-0">
-                  <AvatarImage src={dragState.candidate.avatarUrl!} />
+                  <AvatarImage src={dragState.candidate.avatarUrl ?? ""} />
                   <AvatarFallback>{dragState.candidate.name.substring(0, 2).toUpperCase()}</AvatarFallback>
                 </Avatar>
                 <div className="min-w-0">
                   <h4 className="font-semibold text-[13.5px] text-foreground line-clamp-1">{dragState.candidate.name}</h4>
                   <div className="text-[12px] text-muted-foreground line-clamp-1">
-                    {dragState.app.job?.title || "Role"}
+                    {dragState.app.job.title}
                   </div>
                 </div>
               </div>
-              {dragState.app.aiScore && (
-                <div className="flex items-center justify-between border-t border-border/60 pt-3 mt-3">
-                  <MatchScoreBadge score={dragState.app.aiScore} size="sm" />
-                </div>
-              )}
             </CardContent>
           </ViewfinderCard>
         </motion.div>,

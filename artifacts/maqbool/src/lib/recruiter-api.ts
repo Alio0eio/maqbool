@@ -9,6 +9,17 @@ import type {
   RecruiterScreeningQuestionResponse,
   RecruiterScreeningQuestionType,
 } from '@workspace/api-zod/recruiter';
+import {
+  recruiterApplicationComparisonResponseSchema,
+  recruiterApplicationDetailResponseSchema,
+  recruiterApplicationListResponseSchema,
+  recruiterCandidateListResponseSchema,
+  recruiterCandidateProfileResponseSchema,
+  recruiterDashboardStatsResponseSchema,
+  recruiterPipelineResponseSchema,
+  type RecruiterApplicationListQuery,
+  type RecruiterCandidateListQuery,
+} from '@workspace/api-zod/recruiter';
 import { authenticatedApiRequest } from './authenticated-api';
 
 export interface RecruiterMembership {
@@ -57,6 +68,12 @@ export interface RecruiterTeamMember {
 export type RecruiterJob = RecruiterJobResponse;
 export type RecruiterScreeningQuestion = RecruiterScreeningQuestionResponse;
 export type RecruiterJobList = { jobs: RecruiterJob[]; pagination: RecruiterListMeta };
+export type RecruiterCandidate = ReturnType<typeof recruiterCandidateListResponseSchema.parse>['candidates'][number];
+export type RecruiterCandidateProfile = ReturnType<typeof recruiterCandidateProfileResponseSchema.parse>;
+export type RecruiterApplication = ReturnType<typeof recruiterApplicationListResponseSchema.parse>['applications'][number];
+export type RecruiterApplicationDetail = ReturnType<typeof recruiterApplicationDetailResponseSchema.parse>;
+export type RecruiterPipeline = ReturnType<typeof recruiterPipelineResponseSchema.parse>;
+export type RecruiterDashboardStats = ReturnType<typeof recruiterDashboardStatsResponseSchema.parse>;
 export type RecruiterScreeningQuestionInput = {
   id?: number;
   question: string;
@@ -65,6 +82,15 @@ export type RecruiterScreeningQuestionInput = {
   required: boolean;
   order: number;
 };
+
+function queryString(query: object) {
+  const searchParams = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined) searchParams.set(key, String(value));
+  }
+  const value = searchParams.toString();
+  return value ? `?${value}` : '';
+}
 
 export async function getRecruiterJobs(
   query: Partial<RecruiterJobListQuery> = {},
@@ -89,6 +115,149 @@ export async function getRecruiterJobs(
     jobs: response.jobs.map((job) => recruiterJobResponseSchema.parse(job)),
     pagination: recruiterListMetaSchema.parse(response.pagination),
   };
+}
+
+export async function getRecruiterDashboard(signal?: AbortSignal) {
+  const response = await authenticatedApiRequest<unknown>('/recruiter/dashboard', { signal });
+  return recruiterDashboardStatsResponseSchema.parse(response);
+}
+
+export async function getRecruiterCandidates(
+  query: Partial<RecruiterCandidateListQuery> = {},
+  signal?: AbortSignal,
+) {
+  const response = await authenticatedApiRequest<unknown>(
+    `/recruiter/candidates${queryString(query)}`,
+    { signal },
+  );
+  return recruiterCandidateListResponseSchema.parse(response);
+}
+
+export async function getRecruiterCandidate(candidateId: number, signal?: AbortSignal) {
+  const response = await authenticatedApiRequest<unknown>(`/recruiter/candidates/${candidateId}`, { signal });
+  return recruiterCandidateProfileResponseSchema.parse(response);
+}
+
+export async function getRecruiterApplications(
+  query: Partial<RecruiterApplicationListQuery> = {},
+  signal?: AbortSignal,
+) {
+  const response = await authenticatedApiRequest<unknown>(
+    `/recruiter/applications${queryString(query)}`,
+    { signal },
+  );
+  return recruiterApplicationListResponseSchema.parse(response);
+}
+
+export async function getRecruiterJobApplicants(
+  jobId: number,
+  query: Partial<RecruiterApplicationListQuery> = {},
+  signal?: AbortSignal,
+) {
+  const response = await authenticatedApiRequest<unknown>(
+    `/recruiter/jobs/${jobId}/applicants${queryString(query)}`,
+    { signal },
+  );
+  return recruiterApplicationListResponseSchema.parse(response);
+}
+
+export async function getRecruiterApplication(applicationId: number, signal?: AbortSignal) {
+  const response = await authenticatedApiRequest<unknown>(
+    `/recruiter/applications/${applicationId}`,
+    { signal },
+  );
+  return recruiterApplicationDetailResponseSchema.parse(response);
+}
+
+export async function getRecruiterPipeline(jobId?: number, signal?: AbortSignal) {
+  const response = await authenticatedApiRequest<unknown>(
+    `/recruiter/pipeline${queryString({ jobId })}`,
+    { signal },
+  );
+  return recruiterPipelineResponseSchema.parse(response);
+}
+
+export async function compareRecruiterApplications(applicationIds: number[], signal?: AbortSignal) {
+  const response = await authenticatedApiRequest<unknown>('/recruiter/applications/compare', {
+    method: 'POST',
+    body: JSON.stringify({ applicationIds }),
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+  });
+  return recruiterApplicationComparisonResponseSchema.parse(response).applications;
+}
+
+export async function updateRecruiterApplicationStage(applicationId: number, stage: string) {
+  return authenticatedApiRequest<unknown>(`/recruiter/applications/${applicationId}/stage`, {
+    method: 'PATCH',
+    body: JSON.stringify({ stage }),
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+export async function updateRecruiterApplicationStatus(applicationId: number, status: string) {
+  return authenticatedApiRequest<unknown>(`/recruiter/applications/${applicationId}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+export async function updateRecruiterApplicationsStage(applicationIds: number[], stage: string) {
+  return authenticatedApiRequest<unknown>('/recruiter/applications/bulk/stage', {
+    method: 'PATCH',
+    body: JSON.stringify({ applicationIds, stage }),
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+export async function updateRecruiterApplicationsStatus(applicationIds: number[], status: string) {
+  return authenticatedApiRequest<unknown>('/recruiter/applications/bulk/status', {
+    method: 'PATCH',
+    body: JSON.stringify({ applicationIds, status }),
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+export function useRecruiterDashboard() {
+  const context = useRecruiterContext();
+  return useQuery({
+    queryKey: ['recruiter-dashboard', context.data?.user.id, context.data?.activeCompany?.id],
+    queryFn: ({ signal }) => getRecruiterDashboard(signal),
+    enabled: context.data?.activeCompany !== null && context.data?.activeCompany !== undefined,
+  });
+}
+
+export function useRecruiterApplicationStageMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ applicationId, stage }: { applicationId: number; stage: string }) =>
+      updateRecruiterApplicationStage(applicationId, stage),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['recruiter-dashboard'] }),
+        queryClient.invalidateQueries({ queryKey: ['recruiter-pipeline'] }),
+        queryClient.invalidateQueries({ queryKey: ['recruiter-applications'] }),
+        queryClient.invalidateQueries({ queryKey: ['recruiter-candidates'] }),
+      ]);
+    },
+  });
+}
+
+export function useRecruiterApplicationStatusMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ applicationId, status }: { applicationId: number; status: string }) =>
+      updateRecruiterApplicationStatus(applicationId, status),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['recruiter-dashboard'] }),
+        queryClient.invalidateQueries({ queryKey: ['recruiter-pipeline'] }),
+        queryClient.invalidateQueries({ queryKey: ['recruiter-applications'] }),
+        queryClient.invalidateQueries({ queryKey: ['recruiter-candidates'] }),
+      ]);
+    },
+  });
 }
 
 export function useRecruiterJobSearch(search: string, enabled: boolean) {
