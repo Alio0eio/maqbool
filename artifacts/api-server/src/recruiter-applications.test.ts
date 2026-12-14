@@ -82,6 +82,10 @@ function createFakeDatabase(authorized: boolean) {
           if (table === applicationEvents) {
             return "total" in selection ? [{ total: authorized ? 1 : 0 }] : history;
           }
+          if (currentPath === "/recruiter/dashboard") {
+            if ("stage" in selection) return authorized ? [{ stage: "applied", total: 3 }] : [];
+            if ("total" in selection) return [{ total: authorized ? 1 : 0 }];
+          }
           if (table === jobs) {
             return authorized && (
               currentPath === "/recruiter/jobs/12/applicants" ||
@@ -313,6 +317,52 @@ afterEach(() => {
 });
 
 describe("protected recruiter application projections", () => {
+  it("returns dashboard counts from authorized company records", async () => {
+    const authorizedServer = await createTestServer(true);
+    const unauthorizedServer = await createTestServer(false);
+    servers.push(authorizedServer.server, unauthorizedServer.server);
+
+    const authorizedResponse = await request(
+      `${authorizedServer.url}/recruiter/dashboard`,
+      tokenFor(30),
+    );
+    const authorizedBody = await authorizedResponse.json() as {
+      activeJobs: number;
+      totalApplications: number;
+      totalCandidates: number;
+      pendingReviews: number;
+      scheduledInterviews: number;
+      openOffers: number;
+      pipelineByStage: Record<string, number>;
+    };
+    const unauthorizedResponse = await request(
+      `${unauthorizedServer.url}/recruiter/dashboard`,
+      tokenFor(30),
+    );
+    const unauthorizedBody = await unauthorizedResponse.json() as typeof authorizedBody;
+
+    assert.equal(authorizedResponse.status, 200);
+    assert.equal(authorizedBody.activeJobs, 1);
+    assert.equal(authorizedBody.totalApplications, 1);
+    assert.equal(authorizedBody.totalCandidates, 1);
+    assert.equal(authorizedBody.pendingReviews, 1);
+    assert.equal(authorizedBody.scheduledInterviews, 1);
+    assert.equal(authorizedBody.openOffers, 1);
+    assert.deepEqual(authorizedBody.pipelineByStage, {
+      applied: 3,
+      screening: 0,
+      interview: 0,
+      decision: 0,
+      offer: 0,
+      hired: 0,
+      rejected: 0,
+    });
+    assert.equal(unauthorizedResponse.status, 200);
+    assert.equal(unauthorizedBody.activeJobs, 0);
+    assert.equal(unauthorizedBody.totalApplications, 0);
+    assert.equal(unauthorizedBody.totalCandidates, 0);
+  });
+
   it("returns company application candidates and history through authorized applications", async () => {
     const testServer = await createTestServer(true);
     servers.push(testServer.server);

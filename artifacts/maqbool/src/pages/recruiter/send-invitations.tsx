@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useLocation, useParams } from 'wouter';
+import { ApiError } from '@workspace/api-client-react';
 import { useForm } from 'react-hook-form';
 import { ArrowLeft, Send, Calendar, Clock } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@workspace/design-system/avatar';
@@ -10,9 +11,10 @@ import { Label } from '@workspace/design-system/label';
 import { Textarea } from '@workspace/design-system/textarea';
 import { PageHeader } from '@/components/shared/page-header';
 import { cn } from '@workspace/design-system/utils';
-import { MOCK_CANDIDATES } from '@/lib/mock-data';
+import { getRecruiterApplication, useRecruiterContext } from '@/lib/recruiter-api';
+import NotFound from '@/pages/not-found';
 
-const DEFAULT_NOTE = 'Hi {candidate_name},\n\nWe\'d love to learn more about you! Please complete this short async video interview at your convenience. You\'ll have 5 questions to answer — take your time, be yourself, and show us what makes you exceptional.\n\nBest,\nSarah Jenkins\nStratos Financial';
+const DEFAULT_NOTE = 'Hi {candidate_name},\n\nWe would like to learn more about your experience. We will share the interview details once the invitation is ready.\n\nBest,\nRecruiting Team';
 
 // A week out from "today" — a sane, always-in-the-future default rather than
 // a hardcoded date that silently drifts into the past.
@@ -27,12 +29,21 @@ interface InvitationFormValues {
 export default function SendInvitations() {
   const params = useParams<{ id: string }>();
   const [, setLocation] = useLocation();
-  const [sending, setSending] = useState(false);
-  const [sent, setSent] = useState(false);
+  const parsedId = Number(params.id);
+  const applicationId = Number.isSafeInteger(parsedId) && parsedId > 0 ? parsedId : undefined;
+  const context = useRecruiterContext();
+  const companyId = context.data?.activeCompany?.id;
+  const applicationQuery = useQuery({
+    queryKey: ['recruiter-application', context.data?.user.id, companyId, applicationId],
+    queryFn: ({ signal }) => {
+      if (applicationId === undefined) throw new Error('A valid application ID is required.');
+      return getRecruiterApplication(applicationId, signal);
+    },
+    enabled: applicationId !== undefined && companyId !== undefined,
+  });
 
   const {
     register,
-    handleSubmit,
     watch,
     formState: { errors },
   } = useForm<InvitationFormValues>({
@@ -42,20 +53,31 @@ export default function SendInvitations() {
   const noteValue = watch('note');
   const deadlineValue = watch('deadline');
 
-  // Selected candidates from the pipeline
-  const selectedCandidates = MOCK_CANDIDATES.slice(0, 3);
-
-  function handleSend() {
-    setSending(true);
-    setTimeout(() => { setSending(false); setSent(true); setTimeout(() => setLocation('/recruiter/interviews'), 1500); }, 1200);
+  if (applicationId === undefined) return <NotFound />;
+  if (applicationQuery.isPending) {
+    return <p role="status" className="py-12 text-center text-sm text-muted-foreground">Loading applicant…</p>;
   }
+  if (applicationQuery.isError) {
+    const notFound = applicationQuery.error instanceof ApiError && applicationQuery.error.status === 404;
+    return (
+      <div className="py-12 text-center space-y-3">
+        <p role="alert" className="text-sm text-destructive">
+          {notFound ? "We couldn’t find this application." : "We couldn’t load this application."}
+        </p>
+        {!notFound && <Button variant="outline" onClick={() => void applicationQuery.refetch()}>Retry</Button>}
+      </div>
+    );
+  }
+  const application = applicationQuery.data;
+  if (!application) return <NotFound />;
+  const selectedCandidate = application.candidate;
 
   return (
     <div className="max-w-2xl mx-auto pb-12 space-y-6">
       <PageHeader
         sticky
         title="Send Interview Invitations"
-        eyebrow={`${selectedCandidates.length} recipient${selectedCandidates.length === 1 ? '' : 's'} selected`}
+        eyebrow={`${selectedCandidate.name} · ${application.job.title}`}
         actions={
           <Button
             variant="ghost"
@@ -71,28 +93,26 @@ export default function SendInvitations() {
       {/* Recipients */}
       <Card>
         <CardContent className="p-5">
-          <h2 className="text-[15px] font-semibold text-foreground tracking-[-0.01em] mb-3">Recipients ({selectedCandidates.length})</h2>
+          <h2 className="text-[15px] font-semibold text-foreground tracking-[-0.01em] mb-3">Recipient</h2>
           <div className="space-y-1">
-            {selectedCandidates.map(c => (
-              <div key={c.id} data-testid={`recipient-${c.id}`} className="flex items-center gap-3 py-2.5 border-b border-border/60 last:border-0">
+              <div data-testid={`recipient-${selectedCandidate.id}`} className="flex items-center gap-3 py-2.5 border-b border-border/60 last:border-0">
                 <Avatar className="w-8 h-8 shrink-0">
-                  <AvatarImage src={c.avatarUrl || ""} alt={c.name} />
+                  <AvatarImage src={selectedCandidate.avatarUrl ?? ""} alt={selectedCandidate.name} />
                   <AvatarFallback className="bg-gradient-to-br from-primary to-secondary text-primary-foreground font-semibold text-xs">
-                    {c.name.substring(0, 2).toUpperCase()}
+                    {selectedCandidate.name.substring(0, 2).toUpperCase()}
                   </AvatarFallback>
                 </Avatar>
                 <div className="flex-1 min-w-0">
-                  <div className="text-[13.5px] font-medium text-foreground truncate">{c.name}</div>
-                  <div className="text-[12px] text-muted-foreground truncate">{c.email}</div>
+                  <div className="text-[13.5px] font-medium text-foreground truncate">{selectedCandidate.name}</div>
+                  <div className="text-[12px] text-muted-foreground truncate">{selectedCandidate.email}</div>
                 </div>
-                <span className="text-[12px] text-success font-medium shrink-0">{c.availability}</span>
+                <span className="text-[12px] text-success font-medium shrink-0">{selectedCandidate.availability ?? ""}</span>
               </div>
-            ))}
           </div>
         </CardContent>
       </Card>
 
-      <form onSubmit={handleSubmit(handleSend)} className="space-y-6">
+      <form onSubmit={(event) => event.preventDefault()} className="space-y-6">
         {/* Interview details */}
         <Card>
           <CardContent className="p-5">
@@ -118,7 +138,7 @@ export default function SendInvitations() {
                 <Label htmlFor="input-questions">Questions</Label>
                 <div className="relative">
                   <Clock size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
-                  <Input id="input-questions" value="5 questions · ~12 min" readOnly className="pl-9 text-muted-foreground font-mono" />
+                  <Input id="input-questions" value="Not configured" readOnly className="pl-9 text-muted-foreground font-mono" />
                 </div>
               </div>
             </div>
@@ -148,14 +168,14 @@ export default function SendInvitations() {
           <CardContent className="p-0">
             <div className="flex items-center justify-between px-5 py-3 border-b border-border/60 bg-surface-subtle/60">
               <h2 className="text-[13.5px] font-semibold text-foreground">Preview</h2>
-              <span className="text-[12px] text-muted-foreground">As {selectedCandidates[0]?.name} will see it</span>
+              <span className="text-[12px] text-muted-foreground">As {selectedCandidate.name} will see it</span>
             </div>
             <div className="p-5 space-y-3">
               <div className="text-[12px] text-muted-foreground">
-                <span className="font-medium text-foreground">Subject:</span> Interview invitation · Stratos Financial
+                <span className="font-medium text-foreground">Subject:</span> Interview invitation · {application.company.name}
               </div>
               <div className="rounded-2xl bg-surface-subtle/60 p-4 text-[13.5px] leading-relaxed whitespace-pre-wrap text-foreground/90">
-                {(noteValue || '').replace(/\{candidate_name\}/g, selectedCandidates[0]?.name.split(' ')[0] ?? 'there')}
+                {(noteValue || '').replace(/\{candidate_name\}/g, selectedCandidate.name.split(' ')[0] ?? 'there')}
               </div>
               <div className="flex items-center justify-between rounded-2xl border border-border/70 px-4 py-3">
                 <div className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
@@ -167,10 +187,13 @@ export default function SendInvitations() {
           </CardContent>
         </Card>
 
-        <Button type="submit" data-testid="btn-send-invitations" disabled={sending || sent} size="lg"
-          className={cn('w-full gap-2', sent && 'bg-success text-success-foreground hover:bg-success')}>
+        <p className="text-sm text-muted-foreground">
+          Interview invitations cannot be sent until the invitation endpoint is implemented.
+        </p>
+        <Button type="submit" data-testid="btn-send-invitations" disabled title="Invitation delivery is not yet available." size="lg"
+          className={cn('w-full gap-2')}>
           <Send size={16} />
-          {sent ? 'Invitations Sent!' : sending ? 'Sending…' : `Send ${selectedCandidates.length} Invitations`}
+          Send Invitation
         </Button>
       </form>
     </div>

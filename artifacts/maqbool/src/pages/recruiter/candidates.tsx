@@ -1,24 +1,16 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
-import { useForm } from "react-hook-form";
-import { MOCK_CANDIDATES, MOCK_APPLICATIONS, type Candidate } from "@/lib/mock-data";
+import { useQuery } from "@tanstack/react-query";
+import { ApiError } from "@workspace/api-client-react";
+import { getRecruiterCandidates, useRecruiterContext, type RecruiterCandidate } from "@/lib/recruiter-api";
 import { CandidateCard } from "@/components/shared/candidate-card";
 import { EmptyState } from "@/components/shared/empty-state";
 import { SummaryStrip } from "@/components/shared/summary-strip";
 import { PageHeader } from "@/components/shared/page-header";
 import { Button } from "@workspace/design-system/button";
 import { Input } from "@workspace/design-system/input";
-import { Label } from "@workspace/design-system/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@workspace/design-system/tabs";
 import { Badge } from "@workspace/design-system/badge";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-  DialogTrigger,
-} from "@workspace/design-system/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -27,82 +19,71 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@workspace/design-system/dropdown-menu";
-import { Search, Filter, Star, Send, UserPlus } from "lucide-react";
-
-const INACTIVE_STATUSES = new Set(["rejected", "withdrawn", "hired"]);
-
-interface AddCandidateForm {
-  name: string;
-  email: string;
-  headline: string;
-  location: string;
-  skills: string;
-}
+import { Search, Filter, Star, Send } from "lucide-react";
 
 export default function RecruiterCandidates() {
-  const [candidates, setCandidates] = useState<Candidate[]>(MOCK_CANDIDATES);
+  const context = useRecruiterContext();
+  const companyId = context.data?.activeCompany?.id;
+  const [page, setPage] = useState(1);
+  const [activeTab, setActiveTab] = useState("all");
   const [searchTerm, setSearchTerm] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [skillFilters, setSkillFilters] = useState<string[]>([]);
   const [savedIds, setSavedIds] = useState<number[]>([]);
-  const [addOpen, setAddOpen] = useState(false);
-  const { register, handleSubmit, reset, formState: { errors } } = useForm<AddCandidateForm>();
+  const pageSize = 20;
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(searchTerm.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [searchTerm]);
+
+  useEffect(() => setPage(1), [activeTab, debouncedSearch]);
+
+  const candidatesQuery = useQuery({
+    queryKey: ["recruiter-candidates", context.data?.user.id, companyId, {
+      page, limit: pageSize, search: debouncedSearch, activeOnly: activeTab === "active",
+    }],
+    queryFn: ({ signal }) => getRecruiterCandidates({
+      page, limit: pageSize, search: debouncedSearch || undefined, activeOnly: activeTab === "active",
+    }, signal),
+    enabled: companyId !== undefined,
+    placeholderData: (previous) => previous,
+  });
+  const allCountQuery = useQuery({
+    queryKey: ["recruiter-candidates", context.data?.user.id, companyId, { page: 1, limit: 1 }],
+    queryFn: ({ signal }) => getRecruiterCandidates({ page: 1, limit: 1 }, signal),
+    enabled: companyId !== undefined,
+  });
+  const activeCountQuery = useQuery({
+    queryKey: ["recruiter-candidates", context.data?.user.id, companyId, { page: 1, limit: 1, activeOnly: true }],
+    queryFn: ({ signal }) => getRecruiterCandidates({ page: 1, limit: 1, activeOnly: true }, signal),
+    enabled: companyId !== undefined,
+  });
+  const candidates = candidatesQuery.data?.candidates ?? [];
+  const totalCandidates = allCountQuery.data?.pagination.total ?? 0;
+  const totalPages = candidatesQuery.data?.pagination.totalPages ?? 0;
+  const totalActiveInPipeline = activeCountQuery.data?.pagination.total ?? 0;
   const allSkills = useMemo(
-    () => Array.from(new Set(candidates.flatMap(c => c.skills ?? []))).sort(),
+    () => Array.from(new Set(candidates.flatMap((candidate) => candidate.skills))).sort(),
     [candidates]
   );
 
-  const onAddCandidate = (data: AddCandidateForm) => {
-    const newCandidate: Candidate = {
-      id: Math.max(0, ...candidates.map(c => c.id)) + 1,
-      name: data.name,
-      email: data.email,
-      headline: data.headline || undefined,
-      location: data.location || undefined,
-      skills: data.skills ? data.skills.split(",").map(s => s.trim()).filter(Boolean) : [],
-      createdAt: new Date().toISOString(),
-    };
-    setCandidates(prev => [newCandidate, ...prev]);
-    reset();
-    setAddOpen(false);
-  };
-
-  const matchesFilters = (candidate: Candidate) => {
-    const matchesSearch =
-      candidate.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      candidate.skills?.some(s => s.toLowerCase().includes(searchTerm.toLowerCase()));
-    const matchesSkills =
-      skillFilters.length === 0 || skillFilters.every(skill => candidate.skills?.includes(skill));
-    return matchesSearch && matchesSkills;
-  };
-
-  const filteredCandidates = candidates.filter(matchesFilters);
-
-  const totalActiveInPipeline = candidates.filter(candidate => {
-    const app = MOCK_APPLICATIONS.find(a => a.candidateId === candidate.id);
-    return app && !INACTIVE_STATUSES.has(app.status);
-  }).length;
-
-  const activeCandidates = filteredCandidates.filter(candidate => {
-    const app = MOCK_APPLICATIONS.find(a => a.candidateId === candidate.id);
-    return app && !INACTIVE_STATUSES.has(app.status);
-  });
-
-  const savedCandidates = filteredCandidates.filter(c => savedIds.includes(c.id));
+  const filteredCandidates = candidates.filter((candidate) =>
+    skillFilters.length === 0 || skillFilters.every((skill) => candidate.skills.includes(skill))
+  );
+  const savedCandidates = filteredCandidates.filter((candidate) => savedIds.includes(candidate.id));
 
   const toggleSave = (id: number) => {
     setSavedIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
   };
 
-  const renderGrid = (list: Candidate[]) => (
+  const renderGrid = (list: RecruiterCandidate[]) => (
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
       {list.map(candidate => {
-        const app = MOCK_APPLICATIONS.find(a => a.candidateId === candidate.id);
         return (
           <CandidateCard
             key={candidate.id}
             candidate={candidate}
-            application={app}
             saved={savedIds.includes(candidate.id)}
             onToggleSave={() => toggleSave(candidate.id)}
           />
@@ -115,65 +96,21 @@ export default function RecruiterCandidates() {
     <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
       <PageHeader
         title="Talent Pool"
-        eyebrow={`${candidates.length} candidate${candidates.length === 1 ? "" : "s"} · ${totalActiveInPipeline} active in pipeline`}
+        eyebrow={`${totalCandidates} candidate${totalCandidates === 1 ? "" : "s"} · ${totalActiveInPipeline} active in pipeline`}
         description="Discover and manage candidates across all jobs."
         actions={
-          <div className="flex gap-2">
           <Link href="/recruiter/status-updates">
             <Button variant="outline">
               <Send className="w-4 h-4 mr-2" />
               Send Status Update
             </Button>
           </Link>
-          <Dialog open={addOpen} onOpenChange={(open) => { setAddOpen(open); if (!open) reset(); }}>
-            <DialogTrigger asChild>
-              <Button>
-                <UserPlus className="w-4 h-4 mr-2" />
-                Add Candidate
-              </Button>
-            </DialogTrigger>
-            <DialogContent className="sm:max-w-md">
-              <DialogHeader>
-                <DialogTitle>Add candidate</DialogTitle>
-              </DialogHeader>
-              <form onSubmit={handleSubmit(onAddCandidate)} className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="add-name">Full name</Label>
-                  <Input id="add-name" {...register("name", { required: true })} placeholder="Jordan Smith" />
-                  {errors.name && <p className="text-xs text-destructive">Name is required.</p>}
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="add-email">Email</Label>
-                  <Input id="add-email" type="email" {...register("email", { required: true })} placeholder="jordan@example.com" />
-                  {errors.email && <p className="text-xs text-destructive">A valid email is required.</p>}
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="add-headline">Headline</Label>
-                  <Input id="add-headline" {...register("headline")} placeholder="Senior Backend Engineer" />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="add-location">Location</Label>
-                  <Input id="add-location" {...register("location")} placeholder="Austin, TX" />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="add-skills">Skills</Label>
-                  <Input id="add-skills" {...register("skills")} placeholder="Python, Django, PostgreSQL" />
-                  <p className="text-xs text-muted-foreground">Comma-separated.</p>
-                </div>
-                <DialogFooter>
-                  <Button type="button" variant="outline" onClick={() => setAddOpen(false)}>Cancel</Button>
-                  <Button type="submit">Add candidate</Button>
-                </DialogFooter>
-              </form>
-            </DialogContent>
-          </Dialog>
-          </div>
         }
       />
 
       <SummaryStrip
         items={[
-          { label: "Talent pool", value: candidates.length },
+          { label: "Talent pool", value: totalCandidates },
           { label: "Active in pipeline", value: totalActiveInPipeline },
           { label: "Shortlisted", value: savedIds.length },
         ]}
@@ -190,6 +127,19 @@ export default function RecruiterCandidates() {
             onChange={(e) => setSearchTerm(e.target.value)}
           />
         </div>
+        {candidatesQuery.isPending && (
+          <p role="status" className="py-3 text-sm text-muted-foreground">Loading candidates…</p>
+        )}
+        {candidatesQuery.isError && (
+          <div className="py-3 space-y-3">
+            <p role="alert" className="text-sm text-destructive">
+              {candidatesQuery.error instanceof ApiError || candidatesQuery.error instanceof Error
+                ? candidatesQuery.error.message
+                : "We couldn’t load candidates."}
+            </p>
+            <Button variant="outline" onClick={() => void candidatesQuery.refetch()}>Retry</Button>
+          </div>
+        )}
         <div className="flex gap-2">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -240,11 +190,11 @@ export default function RecruiterCandidates() {
         </div>
       )}
 
-      <Tabs defaultValue="all" className="w-full">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <TabsList className="mb-6">
-          <TabsTrigger value="all">All Candidates ({filteredCandidates.length})</TabsTrigger>
+          <TabsTrigger value="all">All Candidates ({activeTab === "all" ? totalCandidates : "—"})</TabsTrigger>
           <TabsTrigger value="active" className="gap-2">
-            Active in Pipeline <Badge variant="default" className="h-5 px-1.5 ml-1">{activeCandidates.length}</Badge>
+            Active in Pipeline <Badge variant="default" className="h-5 px-1.5 ml-1">{totalActiveInPipeline}</Badge>
           </TabsTrigger>
           <TabsTrigger value="saved" className="gap-2">
             Saved <Star className="w-3.5 h-3.5 fill-yellow-500 text-yellow-500 ml-1" />
@@ -265,8 +215,8 @@ export default function RecruiterCandidates() {
           )}
         </TabsContent>
         <TabsContent value="active" className="outline-none mt-0">
-          {activeCandidates.length > 0 ? (
-            renderGrid(activeCandidates)
+          {activeTab === "active" && filteredCandidates.length > 0 ? (
+            renderGrid(filteredCandidates)
           ) : (
             <EmptyState
               title="No candidates in an active pipeline"
@@ -286,6 +236,17 @@ export default function RecruiterCandidates() {
           )}
         </TabsContent>
       </Tabs>
+      {activeTab !== "saved" && !candidatesQuery.isPending && !candidatesQuery.isError && totalPages > 1 && (
+        <div className="flex items-center justify-between border-t border-border/60 pt-4">
+          <p className="text-sm text-muted-foreground">
+            Page {page} of {totalPages} · {candidatesQuery.data?.pagination.total} candidates
+          </p>
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" disabled={page === 1} onClick={() => setPage((value) => value - 1)}>Previous</Button>
+            <Button variant="outline" size="sm" disabled={page >= totalPages} onClick={() => setPage((value) => value + 1)}>Next</Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

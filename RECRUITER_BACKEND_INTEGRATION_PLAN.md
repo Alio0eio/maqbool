@@ -8,10 +8,10 @@ backend behavior. It covers job authoring and management, applicant review,
 candidate records, pipeline actions, interviews, offers, messaging,
 notifications, activity, analytics, company/team settings, and billing.
 
-Most recruiter pages remain a mock prototype and still use fixtures or local
-business state. Recruiter context/company/team flows, the jobs list and
-job-authoring wizard, and the shell/command-palette job search call the
-recruiter API. The root API
+Several recruiter areas still require backend work, especially interviews,
+offers, messaging, activity, and billing. Recruiter context/company/team,
+job management, candidate/application review, pipeline, and dashboard count
+flows now use authenticated company-scoped APIs. The root API
 mounts health, auth, candidate, public-jobs, company-registration, and
 conditionally the recruiter router (`artifacts\api-server\src\routes\index.ts`).
 In particular, existing
@@ -44,27 +44,35 @@ management API.
   no-match states. Search interfaces were browser-smoke-tested against a
   deterministic local API; broader two-tenant isolation UI verification
   remains outstanding.
-- **Phase 3 — Applicant-management backend implemented; recruiter UI wiring
-  remains.** Job applicant listing, detailed application reads, application
-  history and protected resumes, company-scoped candidate listing/profile,
-  pipeline aggregation, comparison, single status/stage changes, and bulk
-  status/stage mutations are implemented behind `RECRUITER_LIVE_ENABLED`.
-  Application status and stage transitions use the shared transactional
-  workflow and write audit events. Candidate visibility remains derived only
-  from applications to company-owned jobs. Screening responses and interview
-  results are not persisted by the current schema, so detail responses do not
-  invent them. Recruiter pages still need to replace mock data and add partial
-  bulk-result/event-timeline UI.
+- **Phase 3 — Applicant-management backend and core UI integration
+  implemented.** Job applicant listing, detailed application reads, protected
+  resumes, company-scoped candidate listing/profile, pipeline aggregation,
+  comparison, single status/stage changes, bulk mutations, and dashboard
+  aggregates are implemented behind `RECRUITER_LIVE_ENABLED`. Candidate,
+  job, application, pipeline, comparison, bulk-selection, offer-list, and
+  report pages consume real API data where supported. Application status and
+  stage transitions use the shared transactional workflow and write audit
+  events. Candidate visibility remains derived only from applications to
+  company-owned jobs. Screening responses and interview results are not
+  persisted by the current schema, so detail responses do not invent them.
+  Event-timeline UI and broader two-tenant UI/E2E verification remain.
 - **Phase 4 — Not implemented.** Interview question, feedback, decision,
-  reminder, and delivery-persistence models/routes are not implemented.
+  reminder, and delivery-persistence models/routes are not implemented. The
+  interview list, question, feedback, and decision screens now state this
+  dependency instead of displaying fixture records or simulating decisions.
 - **Phase 5 — Not implemented.** Offer, conversation, message, read-receipt,
-  and recruiter status-update persistence is not implemented.
-- **Phase 6 — Not implemented.** Dashboard, activity, and reports remain
-  fixture-based in the recruiter UI.
+  and recruiter status-update persistence is not implemented. Related send
+  actions are disabled rather than simulated.
+- **Phase 6 — Partially implemented.** Dashboard job/application/candidate,
+  pending-review, open-offer, and pipeline counts use a company-authorized
+  aggregate endpoint. Reports reuse available aggregates; activity feeds and
+  time-based reports still require event-backed APIs/definitions.
 - **Phase 7 — Not implemented.** Billing remains a local mock/unavailable
   workflow; no provider integration or webhook synchronization exists.
-- **Phase 8 — Not started.** Recruiter fixture retirement, tenant-isolation
-  E2E, cutover, and operational rollout remain outstanding.
+- **Phase 8 — Partially started.** Fixture-backed candidate/job/application
+  record flows were removed where supported APIs exist, and unsupported
+  interview/offer actions are visibly unavailable. Full recruiter fixture
+  retirement, tenant-isolation E2E, cutover, and operational rollout remain.
 
 Verified on 2026-12-09: the API server suite passed 101 tests, including job
 versioning, stale updates, publication validation, status transitions,
@@ -731,8 +739,8 @@ authorization/UI verification.
 
 ### Phase 3 — Applications, candidates, and pipeline
 
-**Status: Applicant-management backend implemented; recruiter UI integration
-remains in progress.**
+**Status: Backend and core recruiter UI integration implemented; interview
+and event-timeline work remains.**
 
 1. [x] Add application event history, a centralized transition service, and
    protected candidate/resume projections. Candidate visibility is derived
@@ -740,19 +748,21 @@ remains in progress.**
    global-candidate access was added.
 2. [x] Implement job applicants, application detail, candidate list/profile,
    pipeline, comparison, single and bulk mutations.
-3. Wire dashboard job/application counts and replace all candidate/job/app
-   fixture lookup in the corresponding pages.
-4. Add partial bulk result UI, stale-state recovery, and event timeline.
+3. [x] Wire dashboard aggregates and replace candidate/job/application
+   fixture lookups in the supported recruiter pages with API queries,
+   pagination, search, and explicit error/empty states.
+4. [x] Add partial bulk result UI and stale-state recovery. The application
+   event timeline remains a follow-up.
 
 **Backend exit:** recruiter APIs review authorized applicants and persist/audit
 status and stage actions; no candidate detail or cross-company application
 history is accessible unless the candidate applied to an authorized company
-job. The complete phase exit remains pending frontend wiring and broader
-two-tenant UI/E2E verification.
+job. Core frontend wiring is complete; full phase exit remains pending event
+timeline UI and broader two-tenant UI/E2E verification.
 
 ### Phase 4 — Interviews and completion
 
-**Status: Not started.**
+**Status: Backend not implemented.**
 
 1. Add interview question/response/feedback schemas, invitation delivery
    lifecycle, reminders, deadlines, and transition rules.
@@ -767,7 +777,7 @@ and completion deadline survive reload and have audit records.
 
 ### Phase 5 — Offers and candidate communications
 
-**Status: Not started.**
+**Status: Not implemented.**
 
 1. Add offers and candidate response workflow; define transition and
    application-status coupling.
@@ -781,12 +791,18 @@ authorized, and visibly distinguish queued, delivered, failed, and read.
 
 ### Phase 6 — Activity, dashboard, and reports
 
-**Status: Not started.**
+**Status: Dashboard aggregates implemented; activity and extended reports
+remain pending.**
 
-1. Derive activity feed from audit events; implement company-scoped dashboard
-   and report aggregates with agreed definitions/time zones.
-2. Replace mock values and trends; add filters/date range, empty/error states,
-   and tenant-safe cache invalidation.
+1. [x] Implement company-authorized dashboard aggregates for active jobs,
+   total applications, distinct candidates, pending reviews, scheduled
+   interviews, open offers, and pipeline stages. Counts are database
+   aggregates over all authorized records, not the current page.
+2. Derive the activity feed from audit events and add remaining report
+   aggregates with agreed definitions/time zones. Unsupported report values
+   and activity are not presented as live data.
+3. Add filters/date range and tenant-safe cache invalidation for the remaining
+   reports when their backend support exists.
 
 **Exit:** totals reconcile to the same underlying records and never include
 another company.
@@ -805,7 +821,9 @@ reflects authoritative subscription status.
 
 ### Phase 8 — Cutover and fixture retirement
 
-**Status: Not started.**
+**Status: Partially started; fixture-backed record flows were removed where
+live APIs exist, and unsupported interview/offer actions are visibly
+unavailable. Full fixture retirement and tenant-isolation E2E remain.**
 
 1. Run migration/backfill checks, tenant isolation suite, full recruiter
    E2E, performance checks, and operational review.

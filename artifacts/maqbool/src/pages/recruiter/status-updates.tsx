@@ -1,15 +1,16 @@
 import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { ApiError } from '@workspace/api-client-react';
 import { Send } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@workspace/design-system/avatar';
 import { Card, CardContent } from '@workspace/design-system/card';
 import { Button } from '@workspace/design-system/button';
 import { Checkbox } from '@workspace/design-system/checkbox';
 import { Textarea } from '@workspace/design-system/textarea';
-import { toast } from '@workspace/design-system/hooks/use-toast';
 import { cn } from '@workspace/design-system/utils';
 import { ConfirmAction } from '@/components/shared/confirm-action';
 import { PageHeader } from '@/components/shared/page-header';
-import { MOCK_CANDIDATES } from '@/lib/mock-data';
+import { getRecruiterCandidates, useRecruiterContext } from '@/lib/recruiter-api';
 
 const STATUS_TEMPLATES = [
   { label: 'Application Received', body: "Thank you for applying to {role} at Stratos Financial. We've received your application and will be reviewing it shortly." },
@@ -19,10 +20,20 @@ const STATUS_TEMPLATES = [
 ];
 
 export default function StatusUpdates() {
+  const context = useRecruiterContext();
+  const companyId = context.data?.activeCompany?.id;
+  const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<number[]>([]);
   const [template, setTemplate] = useState(STATUS_TEMPLATES[0]);
   const [message, setMessage] = useState(STATUS_TEMPLATES[0].body);
-  const [sent, setSent] = useState(false);
+  const candidatesQuery = useQuery({
+    queryKey: ['recruiter-candidates', context.data?.user.id, companyId, { page, limit: 20 }],
+    queryFn: ({ signal }) => getRecruiterCandidates({ page, limit: 20 }, signal),
+    enabled: companyId !== undefined,
+  });
+  const candidates = candidatesQuery.data?.candidates ?? [];
+  const total = candidatesQuery.data?.pagination.total ?? 0;
+  const totalPages = candidatesQuery.data?.pagination.totalPages ?? 0;
 
   function handleTemplateChange(t: typeof STATUS_TEMPLATES[0]) {
     setTemplate(t);
@@ -33,26 +44,26 @@ export default function StatusUpdates() {
     setSelected((p) => (p.includes(id) ? p.filter((i) => i !== id) : [...p, id]));
   }
 
-  function handleSend() {
-    setSent(true);
-    toast({
-      title: 'Status updates sent',
-      description: `${selected.length} candidate${selected.length === 1 ? '' : 's'} notified.`,
-    });
-    setTimeout(() => {
-      setSent(false);
-      setSelected([]);
-    }, 2000);
-  }
-
   return (
     <div className="space-y-8">
       <PageHeader
         title="Status Updates"
-        eyebrow={`${MOCK_CANDIDATES.length} candidates · ${selected.length} selected`}
+        eyebrow={`${total} candidates · ${selected.length} selected`}
         description="Send a status update to one or more candidates."
       />
 
+      {candidatesQuery.isPending ? (
+        <p role="status" className="py-8 text-center text-sm text-muted-foreground">Loading candidates…</p>
+      ) : candidatesQuery.isError ? (
+        <div className="py-8 text-center space-y-3">
+          <p role="alert" className="text-sm text-destructive">
+            {candidatesQuery.error instanceof ApiError || candidatesQuery.error instanceof Error
+              ? candidatesQuery.error.message
+              : "We couldn’t load candidates."}
+          </p>
+          <Button variant="outline" onClick={() => void candidatesQuery.refetch()}>Retry</Button>
+        </div>
+      ) : (
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-6 h-[calc(100vh-14rem)]">
         {/* Left: Candidate list */}
         <Card className="lg:col-span-2 flex flex-col overflow-hidden">
@@ -60,16 +71,16 @@ export default function StatusUpdates() {
             <div className="flex items-center justify-between mb-1.5">
               <h2 className="text-[15px] font-semibold text-foreground tracking-[-0.01em]">Select Recipients</h2>
               <button
-                onClick={() => setSelected(selected.length === MOCK_CANDIDATES.length ? [] : MOCK_CANDIDATES.map((c) => c.id))}
+                onClick={() => setSelected(selected.length === candidates.length ? [] : candidates.map((candidate) => candidate.id))}
                 className="text-[12.5px] text-primary hover:underline"
               >
-                {selected.length === MOCK_CANDIDATES.length ? 'Deselect all' : 'Select all'}
+                {selected.length === candidates.length ? 'Deselect page' : 'Select page'}
               </button>
             </div>
             <span className="text-[12px] text-muted-foreground">{selected.length} selected</span>
           </div>
           <div className="flex-1 overflow-y-auto divide-y divide-border/60">
-            {MOCK_CANDIDATES.map((c) => (
+            {candidates.map((c) => (
               <label key={c.id} className={cn("flex items-center gap-3 px-4 py-3 cursor-pointer transition-colors", selected.includes(c.id) ? "bg-primary/[0.05]" : "hover:bg-foreground/[0.03]")}>
                 <Checkbox checked={selected.includes(c.id)} onCheckedChange={() => toggle(c.id)} />
                 <Avatar className="w-8 h-8 shrink-0">
@@ -132,28 +143,29 @@ export default function StatusUpdates() {
             const sendButton = (
               <Button
                 data-testid="btn-send"
-                onClick={template.label.startsWith('Rejection') ? undefined : handleSend}
-                disabled={selected.length === 0 || sent}
+                disabled
                 size="lg"
-                className={cn('gap-2 w-full', sent && 'bg-success text-success-foreground hover:bg-success')}
+                className={cn('gap-2 w-full')}
               >
                 <Send size={16} />
-                {sent ? 'Updates Sent!' : `Send to ${selected.length} Candidate${selected.length === 1 ? '' : 's'}`}
+                Send updates
               </Button>
             );
-            return template.label.startsWith('Rejection') && selected.length > 0 && !sent ? (
-              <ConfirmAction
-                title={`Send rejection to ${selected.length} candidate${selected.length === 1 ? '' : 's'}?`}
-                description="They'll be notified immediately and this can't be recalled."
-                confirmLabel="Send rejection"
-                onConfirm={handleSend}
-              >
-                {sendButton}
-              </ConfirmAction>
-            ) : sendButton;
+            return sendButton;
           })()}
+          <p className="text-xs text-muted-foreground">Status messages are unavailable until a recruiter messaging endpoint is implemented.</p>
         </div>
       </div>
+      )}
+      {!candidatesQuery.isPending && !candidatesQuery.isError && totalPages > 1 && (
+        <div className="flex items-center justify-between border-t border-border/60 pt-4">
+          <p className="text-sm text-muted-foreground">Page {page} of {totalPages} · {total} candidates</p>
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" disabled={page === 1} onClick={() => setPage((value) => value - 1)}>Previous</Button>
+            <Button variant="outline" size="sm" disabled={page >= totalPages} onClick={() => setPage((value) => value + 1)}>Next</Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

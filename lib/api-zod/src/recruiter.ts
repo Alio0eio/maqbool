@@ -184,6 +184,7 @@ export const recruiterApplicationListQuerySchema = z
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(20),
     status: recruiterApplicationStatusSchema.optional(),
+    stage: recruiterApplicationStageSchema.optional(),
     jobId: z.coerce.number().int().positive().optional(),
     search: z.string().trim().max(200).optional(),
     sortBy: z.enum(["appliedAt", "updatedAt", "name"]).default("appliedAt"),
@@ -227,6 +228,205 @@ export const recruiterApplicationComparisonSchema = z
 export const recruiterPipelineQuerySchema = z
   .object({ jobId: z.coerce.number().int().positive().optional() })
   .strict();
+
+export const recruiterListMetaSchema = z
+  .object({
+    page: z.number().int().min(1),
+    limit: z.number().int().min(1).max(100),
+    total: z.number().int().min(0),
+    totalPages: z.number().int().min(0),
+  })
+  .strict();
+
+const recruiterCandidateSummarySchema = z.object({
+  id: z.number().int().positive(),
+  name: z.string(),
+  email: z.string().email(),
+  avatarUrl: z.string().nullable(),
+  headline: z.string().nullable(),
+  location: z.string().nullable(),
+  skills: z.array(z.string()),
+  yearsOfExperience: z.number().nullable(),
+  latestAppliedAt: z.string().datetime(),
+  applicationCount: z.number().int().nonnegative(),
+}).strict();
+
+export const recruiterCandidateListResponseSchema = z.object({
+  candidates: z.array(recruiterCandidateSummarySchema),
+  pagination: recruiterListMetaSchema,
+}).strict();
+
+export const recruiterCandidateProfileResponseSchema = recruiterCandidateSummarySchema
+  .omit({ latestAppliedAt: true, applicationCount: true })
+  .extend({
+    phone: z.string().nullable(),
+    education: z.string().nullable(),
+    experience: z.string().nullable(),
+    summary: z.string().nullable(),
+    availability: z.string().nullable(),
+    portfolioUrl: z.string().nullable(),
+    linkedinUrl: z.string().nullable(),
+    githubUrl: z.string().nullable(),
+    applications: z.array(z.object({
+      id: z.number().int().positive(),
+      status: recruiterApplicationStatusSchema,
+      stage: recruiterApplicationStageSchema,
+      appliedAt: z.string().datetime(),
+      updatedAt: z.string().datetime(),
+      aiScore: z.number().nullable(),
+      aiSummary: z.string().nullable(),
+      job: z.object({ id: z.number().int().positive(), title: z.string() }).strict(),
+    }).strict()),
+  })
+  .strict();
+
+export const recruiterApplicationListResponseSchema = z.object({
+  applications: z.array(z.object({
+    id: z.number().int().positive(),
+    status: recruiterApplicationStatusSchema,
+    stage: recruiterApplicationStageSchema,
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+    coverLetter: z.string().nullable(),
+    aiScore: z.number().nullable(),
+    aiSummary: z.string().nullable(),
+    candidate: z.object({
+      id: z.number().int().positive(),
+      name: z.string(),
+      headline: z.string().nullable(),
+      location: z.string().nullable(),
+      skills: z.array(z.string()),
+      yearsOfExperience: z.number().nullable(),
+      avatarUrl: z.string().nullable(),
+    }).strict(),
+    job: z.object({ id: z.number().int().positive(), title: z.string() }).strict(),
+    company: z.object({ id: z.number().int().positive(), name: z.string() }).strict(),
+  }).strict()),
+  pagination: recruiterListMetaSchema,
+}).strict();
+
+export const recruiterApplicationDetailResponseSchema = z.object({
+  id: z.number().int().positive(),
+  status: recruiterApplicationStatusSchema,
+  stage: recruiterApplicationStageSchema,
+  resumeUrl: z.string().nullable(),
+  coverLetter: z.string().nullable(),
+  notes: z.string().nullable(),
+  aiScore: z.number().nullable(),
+  aiSummary: z.string().nullable(),
+  rejectionReason: z.string().nullable(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+  candidate: z.object({
+    id: z.number().int().positive(),
+    name: z.string(),
+    email: z.string().email(),
+    avatarUrl: z.string().nullable(),
+    headline: z.string().nullable(),
+    phone: z.string().nullable(),
+    location: z.string().nullable(),
+    education: z.string().nullable(),
+    experience: z.string().nullable(),
+    skills: z.array(z.string()),
+    summary: z.string().nullable(),
+    yearsOfExperience: z.number().nullable(),
+    availability: z.string().nullable(),
+    portfolioUrl: z.string().nullable(),
+    linkedinUrl: z.string().nullable(),
+    githubUrl: z.string().nullable(),
+  }).strict(),
+  job: z.object({
+    id: z.number().int().positive(),
+    title: z.string(),
+    department: z.string().nullable(),
+    location: z.string(),
+    locationType: z.enum(["remote", "hybrid", "onsite"]),
+    type: z.enum(["full_time", "part_time", "contract", "internship"]),
+    description: z.string().nullable(),
+    requirements: z.string().nullable(),
+    responsibilities: z.string().nullable(),
+    benefits: z.string().nullable(),
+    skills: z.array(z.string()),
+    experienceLevel: z.string().nullable(),
+    salaryMin: z.number().nullable(),
+    salaryMax: z.number().nullable(),
+    salaryCurrency: z.string().nullable(),
+    status: z.enum(["draft", "published", "closed", "paused"]),
+    postedAt: z.string().datetime().nullable(),
+    closingDate: z.string().nullable(),
+  }).strict(),
+  company: z.object({ id: z.number().int().positive(), name: z.string() }).strict(),
+  interviews: z.array(z.object({
+    id: z.number().int().positive(),
+    type: z.enum(["async_video", "live_video", "phone", "in_person"]),
+    status: z.enum(["pending", "invited", "in_progress", "completed", "cancelled"]),
+    scheduledAt: z.string().datetime().nullable(),
+    deadline: z.string().datetime().nullable(),
+    durationMinutes: z.number().nullable(),
+    invitationNote: z.string().nullable(),
+    completedAt: z.string().datetime().nullable(),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+  }).strict()),
+  events: z.array(z.unknown()),
+}).strict();
+
+export const recruiterApplicationComparisonResponseSchema = z.object({
+  applications: z.array(z.object({
+    applicationId: z.number().int().positive(),
+    status: recruiterApplicationStatusSchema,
+    stage: recruiterApplicationStageSchema,
+    appliedAt: z.string().datetime(),
+    aiScore: z.number().nullable(),
+    aiSummary: z.string().nullable(),
+    candidate: z.object({
+      id: z.number().int().positive(),
+      name: z.string(),
+      email: z.string().email(),
+      avatarUrl: z.string().nullable(),
+      headline: z.string().nullable(),
+      location: z.string().nullable(),
+      skills: z.array(z.string()),
+      education: z.string().nullable(),
+      experience: z.string().nullable(),
+      summary: z.string().nullable(),
+      yearsOfExperience: z.number().nullable(),
+    }).strict(),
+    job: z.object({ id: z.number().int().positive(), title: z.string() }).strict(),
+  }).strict()),
+}).strict();
+
+export const recruiterPipelineResponseSchema = z.object({
+  statusCounts: z.record(recruiterApplicationStatusSchema, z.number().int().nonnegative()),
+  stages: z.array(z.object({
+    stage: recruiterApplicationStageSchema,
+    count: z.number().int().nonnegative(),
+    applications: z.array(z.object({
+      applicationId: z.number().int().positive(),
+      status: recruiterApplicationStatusSchema,
+      stage: recruiterApplicationStageSchema,
+      appliedAt: z.string().datetime(),
+      updatedAt: z.string().datetime(),
+      candidate: z.object({
+        id: z.number().int().positive(),
+        name: z.string(),
+        headline: z.string().nullable(),
+        avatarUrl: z.string().nullable(),
+      }).strict(),
+      job: z.object({ id: z.number().int().positive(), title: z.string() }).strict(),
+    }).strict()),
+  }).strict()),
+}).strict();
+
+export const recruiterDashboardStatsResponseSchema = z.object({
+  activeJobs: z.number().int().nonnegative(),
+  totalApplications: z.number().int().nonnegative(),
+  totalCandidates: z.number().int().nonnegative(),
+  pendingReviews: z.number().int().nonnegative(),
+  scheduledInterviews: z.number().int().nonnegative(),
+  openOffers: z.number().int().nonnegative(),
+  pipelineByStage: z.record(recruiterApplicationStageSchema, z.number().int().nonnegative()),
+}).strict();
 
 const recruiterJobFields = {
   title: z.string().trim().max(255),
@@ -445,6 +645,7 @@ export const recruiterCandidateListQuerySchema = z
       .enum(recruiterApplicationStages)
       .optional(),
     status: recruiterApplicationStatusSchema.optional(),
+    activeOnly: z.enum(["true", "false"]).transform((value) => value === "true").default("false"),
     sortBy: z.enum(["appliedAt", "updatedAt", "name"]).default("appliedAt"),
     sortOrder: z.enum(["asc", "desc"]).default("desc"),
   })
@@ -457,15 +658,6 @@ export const recruiterApiErrorSchema = z
       message: z.string().min(1).max(1000),
       details: z.unknown().optional(),
     }),
-  })
-  .strict();
-
-export const recruiterListMetaSchema = z
-  .object({
-    page: z.number().int().min(1),
-    limit: z.number().int().min(1).max(100),
-    total: z.number().int().min(0),
-    totalPages: z.number().int().min(0),
   })
   .strict();
 

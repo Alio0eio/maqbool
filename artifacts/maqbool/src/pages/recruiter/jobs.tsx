@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, type Job } from "@workspace/api-client-react";
@@ -25,16 +25,36 @@ import { Search, Plus, Filter, Briefcase } from "lucide-react";
 export default function RecruiterJobs() {
   const recruiterContext = useRecruiterContext();
   const companyId = recruiterContext.data?.activeCompany?.id;
-  const jobsQuery = useQuery({
-    queryKey: ["recruiter-jobs", recruiterContext.data?.user.id, companyId, { page: 1, limit: 100 }],
-    queryFn: ({ signal }) => getRecruiterJobs({ page: 1, limit: 100 }, signal),
-    enabled: companyId !== undefined,
-  });
+  const [page, setPage] = useState(1);
   const [searchTerm, setSearchTerm] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [activeTab, setActiveTab] = useState("all");
+  const pageSize = 20;
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(searchTerm.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [searchTerm]);
+  useEffect(() => setPage(1), [activeTab, debouncedSearch]);
+
+  const jobsQuery = useQuery({
+    queryKey: ["recruiter-jobs", recruiterContext.data?.user.id, companyId, {
+      page, limit: pageSize, status: activeTab, search: debouncedSearch,
+    }],
+    queryFn: ({ signal }) => getRecruiterJobs({
+      page,
+      limit: pageSize,
+      status: activeTab === "all" ? undefined : activeTab as "draft" | "published" | "closed" | "paused",
+      search: debouncedSearch || undefined,
+    }, signal),
+    enabled: companyId !== undefined,
+    placeholderData: (previous) => previous,
+  });
   const [locationTypeFilters, setLocationTypeFilters] = useState<string[]>([]);
   const jobs = jobsQuery.data?.jobs ?? [];
   const companyName = recruiterContext.data?.activeCompany?.name ?? "";
+  const total = jobsQuery.data?.pagination.total ?? 0;
+  const totalPages = jobsQuery.data?.pagination.totalPages ?? 0;
 
   const locationTypes = useMemo(
     () => Array.from(new Set(jobs.map((job) => job.locationType))),
@@ -42,12 +62,9 @@ export default function RecruiterJobs() {
   );
 
   const filteredJobs = jobs.filter(job => {
-    const matchesSearch = job.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                         job.location.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesTab = activeTab === "all" || job.status === activeTab;
     const matchesLocationType =
       locationTypeFilters.length === 0 || (job.locationType && locationTypeFilters.includes(job.locationType));
-    return matchesSearch && matchesTab && matchesLocationType;
+    return matchesLocationType;
   });
 
   function toJobCardData(job: NonNullable<typeof jobsQuery.data>["jobs"][number]): Job {
@@ -78,7 +95,6 @@ export default function RecruiterJobs() {
   }
 
   const clearFilters = () => {
-    setSearchTerm("");
     setLocationTypeFilters([]);
   };
 
@@ -102,7 +118,7 @@ export default function RecruiterJobs() {
     <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
       <PageHeader
         title="Jobs"
-        eyebrow={`${jobsQuery.data.pagination.total} job${jobsQuery.data.pagination.total === 1 ? "" : "s"}`}
+        eyebrow={`${total} job${total === 1 ? "" : "s"}`}
         description="Manage your active listings and drafts."
         actions={
           <Link href="/recruiter/jobs/new/basic">
@@ -116,15 +132,10 @@ export default function RecruiterJobs() {
 
       <SummaryStrip
         items={[
-          { label: "Total jobs", value: jobsQuery.data.pagination.total },
+          { label: "Total jobs", value: total },
           { label: "Showing", value: jobs.length },
         ]}
       />
-      {jobsQuery.data.pagination.total > jobs.length && (
-        <p className="text-sm text-muted-foreground" role="status">
-          Showing the first {jobs.length} jobs. Additional pages are not available yet.
-        </p>
-      )}
 
       <div className="flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
@@ -166,7 +177,7 @@ export default function RecruiterJobs() {
         </DropdownMenu>
       </div>
 
-      <Tabs defaultValue="all" onValueChange={setActiveTab} className="w-full">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <TabsList className="mb-6">
           <TabsTrigger value="all">All Jobs</TabsTrigger>
           <TabsTrigger value="published">Published</TabsTrigger>
@@ -177,7 +188,7 @@ export default function RecruiterJobs() {
 
         <TabsContent value={activeTab} className="outline-none mt-0">
           {filteredJobs.length > 0 ? (
-            <StaggerGroup key={`${activeTab}-${searchTerm}-${locationTypeFilters.join()}`} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <StaggerGroup key={`${activeTab}-${debouncedSearch}-${locationTypeFilters.join()}`} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {filteredJobs.map(job => (
                 <StaggerItem key={job.id}>
                   <JobCard job={toJobCardData(job)} variant="recruiter" />
@@ -204,6 +215,15 @@ export default function RecruiterJobs() {
           )}
         </TabsContent>
       </Tabs>
+      {totalPages > 1 && (
+        <div className="flex items-center justify-between border-t border-border/60 pt-4">
+          <p className="text-sm text-muted-foreground">Page {page} of {totalPages} · {total} jobs</p>
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" disabled={page === 1} onClick={() => setPage((value) => value - 1)}>Previous</Button>
+            <Button variant="outline" size="sm" disabled={page >= totalPages} onClick={() => setPage((value) => value + 1)}>Next</Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
