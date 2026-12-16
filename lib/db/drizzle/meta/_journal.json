@@ -64,6 +64,13 @@
       "when": 1797203621428,
       "tag": "0008_recruiter_application_stage_history",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797420643842,
+      "tag": "0009_nasty_richard_fisk",
+      "breakpoints": true
     }
   ]
 }

@@ -9,7 +9,7 @@ candidate records, pipeline actions, interviews, offers, messaging,
 notifications, activity, analytics, company/team settings, and billing.
 
 Several recruiter areas still require backend work, especially interviews,
-offers, messaging, activity, and billing. Recruiter context/company/team,
+messaging, activity, and billing. Recruiter context/company/team,
 job management, candidate/application review, pipeline, and dashboard count
 flows now use authenticated company-scoped APIs. The root API
 mounts health, auth, candidate, public-jobs, company-registration, and
@@ -49,8 +49,9 @@ management API.
   resumes, company-scoped candidate listing/profile, pipeline aggregation,
   comparison, single status/stage changes, bulk mutations, and dashboard
   aggregates are implemented behind `RECRUITER_LIVE_ENABLED`. Candidate,
-  job, application, pipeline, comparison, bulk-selection, offer-list, and
-  report pages consume real API data where supported. Application status and
+  job, application, pipeline, comparison, and bulk-selection pages consume
+  real API data where supported. The offer-list page remains fixture-backed
+  pending integration. Application status and
   stage transitions use the shared transactional workflow and write audit
   events. Candidate visibility remains derived only from applications to
   company-owned jobs. Screening responses and interview results are not
@@ -60,9 +61,13 @@ management API.
   reminder, and delivery-persistence models/routes are not implemented. The
   interview list, question, feedback, and decision screens now state this
   dependency instead of displaying fixture records or simulating decisions.
-- **Phase 5 — Not implemented.** Offer, conversation, message, read-receipt,
-  and recruiter status-update persistence is not implemented. Related send
-  actions are disabled rather than simulated.
+- **Phase 5 — Offer workflow backend implemented; communication remains
+  pending.** Offers are persisted, company/application-authorized, and
+  coupled transactionally to the centralized application transition service.
+  Candidate-owned offer listing, detail, acceptance, and decline are
+  implemented. Conversation/message/read-receipt and recruiter
+  status-update persistence remain unimplemented; related send actions remain
+  disabled rather than simulated.
 - **Phase 6 — Partially implemented.** Dashboard job/application/candidate,
   pending-review, open-offer, and pipeline counts use a company-authorized
   aggregate endpoint. Reports reuse available aggregates; activity feeds and
@@ -181,7 +186,7 @@ mapping; this table specifies the service ownership and cross-screen reuse:
 | Jobs and wizard | Implemented: `GET/POST /api/recruiter/jobs`; `GET/PUT /api/recruiter/jobs/:jobId` with `expectedVersion`; `POST /api/recruiter/jobs/:jobId/{publish,unpublish,close,reopen}`. Screening questions use the existing `GET/POST/PUT/DELETE /api/jobs/:jobId/screening-questions` resource paths, with the question ID on delete. Frontend draft autosave remains outstanding. |
 | Applicants, candidate list/profile, comparison, pipeline | `GET /api/recruiter/jobs/:jobId/applications`; `GET /api/recruiter/applications/:applicationId`; `PATCH /api/recruiter/applications/:applicationId`; `POST /api/recruiter/applications/bulk`; `GET /api/recruiter/candidates` (application-derived company directory); `GET /api/recruiter/candidates/:candidateId` (authorized only through this company's applications); `GET /api/recruiter/jobs/:jobId/comparison?applicationIds=...`; `GET /api/recruiter/pipeline?...`. |
 | Interviews and completion monitoring | `GET/POST /api/recruiter/interviews`; `GET/PATCH /api/recruiter/interviews/:interviewId`; `POST /api/recruiter/interviews/:interviewId/invitations`; `GET/PUT /api/recruiter/interviews/:interviewId/questions`; `GET/POST /api/recruiter/interviews/:interviewId/feedback`; `POST /api/recruiter/interviews/:interviewId/decision`; `POST /api/recruiter/interviews/:interviewId/reminders`; invitation deadline updates via a scoped `PATCH`. |
-| Offers/final decisions | `GET/POST /api/recruiter/offers`; `GET/PATCH /api/recruiter/offers/:offerId`; `POST /api/recruiter/offers/:offerId/withdraw`; candidate response endpoint authenticated as candidate; decision endpoint always binds to a tenant-checked application. |
+| Offers/final decisions | Backend implemented: `POST/GET /api/recruiter/applications/:applicationId/offers`; `GET/PATCH /api/recruiter/offers/:offerId`; `POST /api/recruiter/offers/:offerId/{send,withdraw}`; candidate `GET /api/candidates/offers`, `GET /api/candidates/offers/:offerId`, and `POST /api/candidates/offers/:offerId/{accept,decline}`. Candidate offer access derives only from authenticated application ownership. UI integration remains pending. |
 | Messages/status updates | `GET /api/recruiter/conversations`; `GET /api/recruiter/conversations/:conversationId/messages`; `POST /api/recruiter/conversations/:conversationId/messages`; `POST /api/recruiter/conversations/:conversationId/read`; `POST /api/recruiter/status-updates` for validated, application-scoped bulk sends. |
 | Billing | `GET /api/recruiter/billing`; provider session creation and cancel/change-plan operations under `/api/recruiter/billing/...`; signed provider webhook on a separately protected webhook route. Keep payment instrument data at the provider. |
 
@@ -536,7 +541,7 @@ errors.
   expired deadline, rescheduling/cancellation, candidate completion race,
   question-set edit after invitation, feedback visibility, duplicate reviewer
   feedback, and interview/application/company mismatch.
-- Offers: only eligible application stage, expired offer, accept/decline race,
+- Offers: only eligible application status, expired offer, accept/decline race,
   two active offers, withdrawal after acceptance, currency/amount precision,
   and candidate-facing disclosure. Define whether offer action also updates
   application status atomically.
@@ -777,17 +782,31 @@ and completion deadline survive reload and have audit records.
 
 ### Phase 5 — Offers and candidate communications
 
-**Status: Not implemented.**
+**Status: Offer lifecycle backend implemented; communications remain pending.**
 
-1. Add offers and candidate response workflow; define transition and
-   application-status coupling.
-2. Add conversation/message/read receipts, notification generation, and
+1. [x] Add offers and candidate response workflow. Draft → sent → accepted,
+   declined, withdrawn, or expired transitions are persisted; sent offers are
+   immutable and revised terms require a new offer. Sending moves an eligible
+   application status to `offered`; acceptance moves it to `hired`; decline
+   moves it to `offer_declined`; withdrawal and expiration restore the saved
+   prior eligible status. Every application status transition and its
+   offer-specific event use the centralized transition service in the same
+   database transaction as the offer update.
+2. Candidate access is derived from the authenticated candidate's ownership
+   of the application. Recruiter access is derived from application → job →
+   company and an active member with `offers.manage`. A partial unique index
+   prevents concurrent draft/sent offers for one application.
+3. Expiration is enforced when offers are listed, retrieved, withdrawn, or
+   answered. Due offers are transitioned atomically to `expired`; no periodic
+   background expiration worker is configured yet.
+4. Add conversation/message/read receipts, notification generation, and
    status-update delivery. Reuse shared Inbox; implement idempotency and
    delivery state.
-3. Wire offers, final decision, messages, status updates, and notifications.
+5. Wire offers, final decision, messages, status updates, and notifications.
 
-**Exit:** offer and all recruiter-to-candidate communications are persisted,
-authorized, and visibly distinguish queued, delivered, failed, and read.
+**Exit:** offer persistence and candidate responses are complete at the
+backend. Full phase exit still requires recruiter-to-candidate communications
+and UI integration that distinguishes queued, delivered, failed, and read.
 
 ### Phase 6 — Activity, dashboard, and reports
 
@@ -822,8 +841,9 @@ reflects authoritative subscription status.
 ### Phase 8 — Cutover and fixture retirement
 
 **Status: Partially started; fixture-backed record flows were removed where
-live APIs exist, and unsupported interview/offer actions are visibly
-unavailable. Full fixture retirement and tenant-isolation E2E remain.**
+live APIs exist. Offer backend endpoints now exist, but recruiter offer UI is
+still fixture-backed pending integration; interview and communication actions
+also remain unwired. Full fixture retirement and tenant-isolation E2E remain.**
 
 1. Run migration/backfill checks, tenant isolation suite, full recruiter
    E2E, performance checks, and operational review.

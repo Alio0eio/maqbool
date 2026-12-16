@@ -1508,7 +1508,7 @@ components:
         candidateId:   { type: integer }
         job:           { $ref: "#/components/schemas/Job" }
         candidate:     { $ref: "#/components/schemas/Candidate" }
-        status:        { type: string, enum: [applied, reviewing, shortlisted, interviewing, offered, rejected, withdrawn] }
+        status:        { type: string, enum: [applied, reviewing, shortlisted, interviewing, offered, hired, offer_declined, rejected, withdrawn] }
         stage:         { type: string, enum: [applied, screening, interview, decision, offer, hired, rejected] }
         resumeUrl:     { type: ["string", "null"] }
         coverLetter:   { type: ["string", "null"] }
@@ -1845,7 +1845,7 @@ components:
         currency:      { type: ["string", "null"] }
         startDate:     { type: ["string", "null"] }
         expiryDate:    { type: ["string", "null"] }
-        status:        { type: string, enum: [draft, sent, accepted, declined, expired, negotiating] }
+        status:        { type: string, enum: [draft, sent, accepted, declined, withdrawn, expired] }
         notes:         { type: ["string", "null"] }
         offerLetterUrl: { type: ["string", "null"] }
         createdAt:     { type: string }

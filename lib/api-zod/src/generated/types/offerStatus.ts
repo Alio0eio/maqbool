@@ -14,6 +14,6 @@ export const OfferStatus = {
   sent: 'sent',
   accepted: 'accepted',
   declined: 'declined',
+  withdrawn: 'withdrawn',
   expired: 'expired',
-  negotiating: 'negotiating',
 } as const;

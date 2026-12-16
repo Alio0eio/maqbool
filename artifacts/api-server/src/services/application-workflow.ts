@@ -7,12 +7,14 @@ import {
   db,
   jobs,
   type Application,
+  type ApplicationEvent,
 } from "@workspace/db";
 import type { UserRole } from "../middlewares/auth";
 import { requireCapability } from "./recruiter-authorization";
 
 type ApplicationStatus = Application["status"];
 type ApplicationStage = Application["stage"];
+type ApplicationTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 type HttpError = Error & { statusCode: number; code?: string };
 
@@ -27,7 +29,7 @@ const recruiterTransitions: Partial<Record<ApplicationStatus, readonly Applicati
   applied: ["reviewing", "rejected"],
   reviewing: ["shortlisted", "rejected"],
   shortlisted: ["interviewing", "rejected"],
-  interviewing: ["offered", "rejected"],
+  interviewing: ["rejected"],
 };
 
 const candidateWithdrawableStatuses: readonly ApplicationStatus[] = [
@@ -54,6 +56,36 @@ export function isApplicationTransitionAllowed(
     return nextStatus === "withdrawn" && candidateWithdrawableStatuses.includes(currentStatus);
   }
   return recruiterTransitions[currentStatus]?.includes(nextStatus) ?? false;
+}
+
+function isOfferApplicationTransitionAllowed(
+  currentStatus: ApplicationStatus,
+  nextStatus: ApplicationStatus,
+  actorRole: UserRole,
+  eventType?: Extract<ApplicationEvent["type"], `offer_${string}`>,
+): boolean {
+  if (actorRole === "candidate") {
+    if (eventType === "offer_expired") {
+      return currentStatus === "offered" && [
+        "applied",
+        "reviewing",
+        "shortlisted",
+        "interviewing",
+      ].includes(nextStatus);
+    }
+    return currentStatus === "offered" && ["hired", "offer_declined"].includes(nextStatus);
+  }
+  if (nextStatus === "offered") {
+    return ["applied", "reviewing", "shortlisted", "interviewing"].includes(currentStatus);
+  }
+  return currentStatus === "offered" && [
+    "hired",
+    "offer_declined",
+    "applied",
+    "reviewing",
+    "shortlisted",
+    "interviewing",
+  ].includes(nextStatus);
 }
 
 export function isApplicationStageTransitionAllowed(
@@ -113,6 +145,9 @@ type TransitionApplicationInput = {
   applicationId: number;
   actorUserId: number;
   actorRole: UserRole;
+  offerTransition?: boolean;
+  eventType?: Extract<ApplicationEvent["type"], `offer_${string}`>;
+  eventMetadata?: Record<string, unknown> | null;
 } & (
   | { nextStatus: ApplicationStatus; nextStage?: never }
   | { nextStage: ApplicationStage; nextStatus?: never }
@@ -122,7 +157,13 @@ export async function transitionApplication(
   database: typeof db,
   input: TransitionApplicationInput,
 ): Promise<Pick<Application, "id" | "status" | "stage" | "resumeUrl" | "coverLetter" | "rejectionReason" | "createdAt" | "updatedAt">> {
-  return database.transaction(async (transaction) => {
+  return database.transaction((transaction) => transitionApplicationInTransaction(transaction, input));
+}
+
+export async function transitionApplicationInTransaction(
+  transaction: ApplicationTransaction,
+  input: TransitionApplicationInput,
+): Promise<Pick<Application, "id" | "status" | "stage" | "resumeUrl" | "coverLetter" | "rejectionReason" | "createdAt" | "updatedAt">> {
     const [application] = await transaction
       .select({
         id: applications.id,
@@ -165,18 +206,31 @@ export async function transitionApplication(
       if (!membership) {
         throw createHttpError("Application not found", 404, "APPLICATION_NOT_FOUND");
       }
-      requireCapability(membership.role, "applications.manage");
+      requireCapability(
+        membership.role,
+        input.offerTransition ? "offers.manage" : "applications.manage",
+      );
     }
 
     if (input.nextStatus !== undefined) {
-      if (!isApplicationTransitionAllowed(application.status, input.nextStatus, input.actorRole)) {
-        const message = input.actorRole === "candidate"
+      const allowed = input.offerTransition
+        ? isOfferApplicationTransitionAllowed(
+            application.status,
+            input.nextStatus,
+            input.actorRole,
+            input.eventType,
+          )
+        : isApplicationTransitionAllowed(application.status, input.nextStatus, input.actorRole);
+      if (!allowed) {
+        const message = input.actorRole === "candidate" && !input.offerTransition
           ? "Application cannot be withdrawn in its current status"
           : `Application cannot be moved from ${application.status} to ${input.nextStatus}`;
         throw createHttpError(
           message,
           409,
-          input.actorRole === "candidate" ? undefined : "INVALID_APPLICATION_TRANSITION",
+          input.actorRole === "candidate" && !input.offerTransition
+            ? undefined
+            : "INVALID_APPLICATION_TRANSITION",
         );
       }
     } else if (input.nextStage !== undefined) {
@@ -227,16 +281,17 @@ export async function transitionApplication(
 
     await transaction.insert(applicationEvents).values({
       applicationId: application.id,
-      type: isStatusTransition ? "status_changed" : "stage_changed",
+      type: input.eventType ?? (isStatusTransition ? "status_changed" : "stage_changed"),
       previousStatus: isStatusTransition ? application.status : null,
       newStatus: isStatusTransition ? nextStatus : null,
       actorUserId: input.actorUserId,
-      metadata: isStatusTransition
-        ? null
-        : { previousStage: application.stage, newStage: nextStage },
+      metadata: input.eventMetadata !== undefined
+        ? input.eventMetadata
+        : isStatusTransition
+          ? null
+          : { previousStage: application.stage, newStage: nextStage },
       createdAt: now,
     });
 
     return updatedApplication;
-  });
 }

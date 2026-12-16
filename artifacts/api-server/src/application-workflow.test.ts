@@ -403,6 +403,7 @@ describe("application workflow", () => {
   it("keeps transitions constrained to the existing lifecycle", () => {
     assert.equal(isApplicationTransitionAllowed("applied", "reviewing", "recruiter"), true);
     assert.equal(isApplicationTransitionAllowed("applied", "offered", "recruiter"), false);
+    assert.equal(isApplicationTransitionAllowed("interviewing", "offered", "recruiter"), false);
     assert.equal(isApplicationTransitionAllowed("offered", "withdrawn", "candidate"), false);
     assert.equal(isApplicationStageTransitionAllowed("applied", "screening"), true);
     assert.equal(isApplicationStageTransitionAllowed("applied", "hired"), false);

@@ -15,6 +15,8 @@ export const ApplicationStatus = {
   shortlisted: 'shortlisted',
   interviewing: 'interviewing',
   offered: 'offered',
+  hired: 'hired',
+  offer_declined: 'offer_declined',
   rejected: 'rejected',
   withdrawn: 'withdrawn',
 } as const;
