@@ -53,6 +53,8 @@ export const applicationStatusEnum = pgEnum("application_status", [
   "shortlisted",
   "interviewing",
   "offered",
+  "hired",
+  "offer_declined",
   "rejected",
   "withdrawn",
 ]);
@@ -69,6 +71,19 @@ export const applicationEventTypeEnum = pgEnum("application_event_type", [
   "application_created",
   "status_changed",
   "stage_changed",
+  "offer_sent",
+  "offer_accepted",
+  "offer_declined",
+  "offer_withdrawn",
+  "offer_expired",
+]);
+export const offerStatusEnum = pgEnum("offer_status", [
+  "draft",
+  "sent",
+  "accepted",
+  "declined",
+  "withdrawn",
+  "expired",
 ]);
 export const interviewTypeEnum = pgEnum("interview_type", [
   "async_video",
@@ -328,6 +343,52 @@ export const applicationEvents = pgTable(
   ],
 );
 
+export const offers = pgTable(
+  "offers",
+  {
+    id: serial("id").primaryKey(),
+    applicationId: integer("application_id")
+      .notNull()
+      .references(() => applications.id, { onDelete: "restrict" }),
+    status: offerStatusEnum("status").notNull().default("draft"),
+    salary: numeric("salary", { precision: 12, scale: 2 }),
+    currency: varchar("currency", { length: 3 }),
+    employmentType: jobTypeEnum("employment_type").notNull(),
+    proposedStartDate: date("proposed_start_date"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    message: text("message"),
+    createdByUserId: integer("created_by_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    previousApplicationStatus: applicationStatusEnum("previous_application_status"),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    respondedAt: timestamp("responded_at", { withTimezone: true }),
+    candidateResponseMessage: text("candidate_response_message"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("offers_application_created_idx").on(table.applicationId, table.createdAt),
+    index("offers_status_expiry_idx").on(table.status, table.expiresAt),
+    uniqueIndex("offers_one_active_per_application_idx")
+      .on(table.applicationId)
+      .where(sql`${table.status} in ('draft', 'sent')`),
+    check("offers_salary_nonnegative", sql`${table.salary} is null or ${table.salary} >= 0`),
+    check(
+      "offers_currency_format",
+      sql`${table.currency} is null or ${table.currency} ~ '^[A-Z]{3}$'`,
+    ),
+    check(
+      "offers_sent_timestamp_consistent",
+      sql`${table.status} = 'draft' or ${table.sentAt} is not null`,
+    ),
+    check(
+      "offers_response_timestamp_consistent",
+      sql`${table.status} not in ('accepted', 'declined') or ${table.respondedAt} is not null`,
+    ),
+  ],
+);
+
 export const interviews = pgTable(
   "interviews",
   {
@@ -358,6 +419,7 @@ export const insertJobScreeningQuestionSchema = createInsertSchema(jobScreeningQ
 export const insertSavedJobSchema = createInsertSchema(savedJobs).omit({ id: true });
 export const insertApplicationSchema = createInsertSchema(applications).omit({ id: true });
 export const insertApplicationEventSchema = createInsertSchema(applicationEvents).omit({ id: true });
+export const insertOfferSchema = createInsertSchema(offers).omit({ id: true });
 export const insertInterviewSchema = createInsertSchema(interviews).omit({ id: true });
 
 export type User = typeof users.$inferSelect;
@@ -378,6 +440,8 @@ export type Application = typeof applications.$inferSelect;
 export type InsertApplication = z.infer<typeof insertApplicationSchema>;
 export type ApplicationEvent = typeof applicationEvents.$inferSelect;
 export type InsertApplicationEvent = z.infer<typeof insertApplicationEventSchema>;
+export type Offer = typeof offers.$inferSelect;
+export type InsertOffer = z.infer<typeof insertOfferSchema>;
 export type Interview = typeof interviews.$inferSelect;
 export type InsertInterview = z.infer<typeof insertInterviewSchema>;
 
@@ -391,5 +455,6 @@ export type CoreSchema = {
   savedJobs: typeof savedJobs;
   applications: typeof applications;
   applicationEvents: typeof applicationEvents;
+  offers: typeof offers;
   interviews: typeof interviews;
 };

@@ -6,6 +6,8 @@ export const applicationStatuses = [
   "shortlisted",
   "interviewing",
   "offered",
+  "hired",
+  "offer_declined",
   "rejected",
   "withdrawn",
 ] as const;

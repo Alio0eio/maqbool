@@ -109,11 +109,12 @@ The schema defines the following PostgreSQL enums before defining the tables tha
 3. `job_status`: `draft`, `published`, `closed`, `paused`.
 4. `job_location_type`: `remote`, `hybrid`, `onsite`.
 5. `job_type`: `full_time`, `part_time`, `contract`, `internship`.
-6. `application_status`: `applied`, `reviewing`, `shortlisted`, `interviewing`, `offered`, `rejected`, `withdrawn`.
-7. `application_event_type`: `application_created`, `status_changed`, `stage_changed`.
-8. `application_stage`: `applied`, `screening`, `interview`, `decision`, `offer`, `hired`, `rejected`.
-9. `interview_type`: `async_video`, `live_video`, `phone`, `in_person`.
-10. `interview_status`: `pending`, `invited`, `in_progress`, `completed`, `cancelled`.
+6. `application_status`: `applied`, `reviewing`, `shortlisted`, `interviewing`, `offered`, `hired`, `offer_declined`, `rejected`, `withdrawn`.
+7. `application_event_type`: application creation/status/stage changes and `offer_sent`, `offer_accepted`, `offer_declined`, `offer_withdrawn`, and `offer_expired`.
+8. `offer_status`: `draft`, `sent`, `accepted`, `declined`, `withdrawn`, `expired`.
+9. `application_stage`: `applied`, `screening`, `interview`, `decision`, `offer`, `hired`, `rejected`.
+10. `interview_type`: `async_video`, `live_video`, `phone`, `in_person`.
+11. `interview_status`: `pending`, `invited`, `in_progress`, `completed`, `cancelled`.
 
 Using database enums keeps role, status, stage, type, and workflow values constrained at the database level.
 
@@ -192,7 +193,19 @@ This table connects candidates to jobs and tracks the recruitment workflow.
 8. `applications_job_candidate_unique` prevents a candidate from applying to the same job more than once.
 9. Indexes support job lookup, candidate lookup, and stage filtering.
 
-### 2.9 `interviews` table
+### 2.9 `offers` table
+
+Offers belong to an application and keep their terms and lifecycle history.
+Migration `0009_nasty_richard_fisk.sql` adds the table, status enum, and
+application status/event enum additions. Fields include salary/currency,
+employment type, proposed start date, expiry, message, recruiter creator,
+pre-offer application status, sent/response timestamps, candidate response
+message, and created/updated timestamps. The application and creator foreign
+keys restrict deletion; application/status-expiry indexes support scoped
+queries. A partial unique index on draft/sent records allows one active offer
+per application while retaining terminal offers for history.
+
+### 2.10 `interviews` table
 
 This table stores interviews associated with applications.
 
@@ -203,7 +216,7 @@ This table stores interviews associated with applications.
 5. Created and updated timestamps are included.
 6. `interviews_application_id_idx` supports application-based interview lookup.
 
-### 2.10 Generated database schemas and types
+### 2.11 Generated database schemas and types
 
 For each core table, the schema creates a Drizzle-Zod insert schema with the auto-generated `id` omitted:
 
@@ -213,11 +226,13 @@ For each core table, the schema creates a Drizzle-Zod insert schema with the aut
 - `insertCompanyMemberSchema`
 - `insertJobSchema`
 - `insertApplicationSchema`
+- `insertOfferSchema`
 - `insertInterviewSchema`
 
-The schema also exports inferred types for select and insert operations, including `User`, `CandidateProfile`, `Company`, `CompanyMember`, `Job`, `Application`, and `Interview`.
+The schema also exports inferred types for select and insert operations, including `User`, `CandidateProfile`, `Company`, `CompanyMember`, `Job`,
+`Application`, `Offer`, and `Interview`.
 
-### 2.11 Database phase status
+### 2.12 Database phase status
 
 The core database schema is already designed and implemented in code. The plan still lists environment provisioning, pushing the schema to a live PostgreSQL database, verifying the generated database objects, and creating a backup strategy as operational tasks. Those database operations are not represented as completed by the current source files.
 
@@ -1118,9 +1133,10 @@ Resume links and private application notes are not part of comparison data.
 - `PATCH /api/recruiter/applications/bulk/stage` accepts
   `{ "applicationIds": [1, 2], "stage": "screening" }`.
 
-The existing status transition graph is unchanged: `applied` → `reviewing`
+The recruiter application transition graph remains `applied` → `reviewing`
 or `rejected`; `reviewing` → `shortlisted` or `rejected`; `shortlisted` →
-`interviewing` or `rejected`; and `interviewing` → `offered` or `rejected`.
+`interviewing` or `rejected`. Sending an offer is the only supported
+`interviewing`/other eligible status → `offered` transition.
 Candidate withdrawal remains limited to the existing candidate-only workflow.
 Recruiter pipeline stages follow `applied` → `screening` → `interview` →
 `decision` → `offer` → `hired`; a nonterminal stage may move to `rejected`.
@@ -1178,11 +1194,11 @@ and profile projections only include candidates with applications to jobs in
 authorized companies. Resume downloads continue through the existing
 protected application-resume endpoint. No global-candidate or sourced-lead
 endpoint was introduced. The application detail and final-decision pages
-consume the protected application detail endpoint; decision/offer buttons
-remain disabled because offer delivery and final-decision APIs do not exist.
+consume the protected application detail endpoint. Offer APIs now exist, but
+the recruiter offer UI remains fixture-backed pending integration.
 
 Interview listing/scheduling, interview question/feedback persistence,
-messaging, offer creation/delivery, and event-backed activity feeds remain
+messaging, and event-backed activity feeds remain
 backend dependencies. Interview list, question, feedback, and decision screens
 display explicit unavailable states rather than fixture interview/application/
 candidate records or simulated decisions. Interview question/feedback
@@ -1236,9 +1252,9 @@ existing sourcemap-resolution notices and a large-chunk warning.
 
 ### Not yet implemented
 
-Interview scheduling and feedback, offer creation/delivery, recruiter
-messaging, event-backed recruiter activity, extended report aggregates,
-billing, and broader tenant-isolation end-to-end verification remain planned.
+Interview scheduling and feedback, recruiter messaging, offer UI integration,
+event-backed recruiter activity, extended report aggregates, billing, and
+broader tenant-isolation end-to-end verification remain planned.
 
 ## 5. Source Reference
 
@@ -1544,10 +1560,11 @@ recruiter transitions use the same service; transitions lock the application
 row, check the existing lifecycle, update only the expected prior status, and
 insert a `status_changed` event atomically. Candidate withdrawal retains the
 existing allowed states (`applied`, `reviewing`, `shortlisted`, and
-`interviewing`). Recruiter transitions permit only the forward workflow:
-`applied -> reviewing -> shortlisted -> interviewing -> offered`, with
-rejection from each active stage. Invalid transitions and permission failures
-create no event.
+`interviewing`). Recruiter status transitions permit the forward review
+workflow with rejection from active stages. Offer-specific status changes use
+the same centralized service with an internal offer action and append
+offer-specific events; generic application status routes cannot create or
+resolve offers. Invalid transitions and permission failures create no event.
 
 ### Protected API endpoints
 
@@ -1588,3 +1605,49 @@ After a missing-table error in the configured local/development environment,
 migrations separately to any other target database before deploying these
 routes. Recruiter API and UI integration added after this historical
 implementation is recorded in Section 3.27.
+
+## 11. Offers and Candidate Response Workflow
+
+Migration `lib/db/drizzle/0009_nasty_richard_fisk.sql` adds the `offers` table,
+the `offer_status` enum, the `hired` and `offer_declined` application statuses,
+and five offer-specific application event types. Salary/currency, employment
+type, proposed start date, expiry, message, recruiter creator, previous
+application status, send/response timestamps, candidate response message, and
+creation/update timestamps are persisted. A partial unique index allows only
+one draft or sent offer per application; terminal offers remain as history.
+
+`artifacts/api-server/src/services/offer-workflow.ts` owns offer operations.
+Recruiter scope is derived through application → job → company and an active
+membership with `offers.manage`; candidate scope is derived exclusively from
+the application’s candidate profile. The offer row and application row are
+locked during every state-changing action. Offer mutations, calls to the
+centralized application transition service, and append-only application
+events share one transaction.
+
+| Method and path | Behavior |
+| --- | --- |
+| `POST /api/recruiter/applications/:applicationId/offers` | Create a draft for an eligible application. |
+| `GET /api/recruiter/applications/:applicationId/offers` | List authorized application offer history. |
+| `GET /api/recruiter/offers/:offerId` | Retrieve an offer after tenant authorization. |
+| `PATCH /api/recruiter/offers/:offerId` | Edit draft terms only. Sent and terminal offers are immutable. |
+| `POST /api/recruiter/offers/:offerId/send` | Send a draft and transition an eligible application to `offered`. |
+| `POST /api/recruiter/offers/:offerId/withdraw` | Withdraw a sent offer and restore its previous eligible application status. |
+| `GET /api/candidates/offers` | List the authenticated candidate’s available sent offers. |
+| `GET /api/candidates/offers/:offerId` | Retrieve owned offer details; drafts are hidden. |
+| `POST /api/candidates/offers/:offerId/accept` | Accept an owned sent offer and transition `offered` → `hired`. |
+| `POST /api/candidates/offers/:offerId/decline` | Decline an owned sent offer, optionally with a response message, transitioning `offered` → `offer_declined`. |
+
+Offer expiration transitions `offered` back to the saved eligible status and
+records `offer_expired`. Expired offers are reconciled transactionally on
+recruiter/candidate offer listing, detail retrieval, and response/withdrawal
+attempts. No periodic expiration worker is configured; an offer not queried
+after its expiry timestamp remains marked sent until the next such operation,
+but cannot be accepted after the deadline.
+
+`artifacts/api-server/src/offer-workflow.test.ts` covers draft create/edit,
+send/withdraw, accept/decline, invalid transitions, duplicate/concurrent
+responses, expiry, candidate ownership, cross-company access, event metadata,
+and rollback. The migration and generated Drizzle metadata are committed and
+the configured database was synchronized with `pnpm --filter @workspace/db
+run push`; apply the schema to any other target database before deploying the
+endpoints.

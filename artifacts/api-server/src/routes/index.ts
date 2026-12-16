@@ -6,6 +6,7 @@ import jobsRouter from "./jobs";
 import recruiterRouter from "./recruiter";
 import recruiterApplicationsRouter from "./recruiter-applications";
 import recruiterCompanyRegistrationRouter from "./recruiter-company-registration";
+import { createOffersRouter } from "./offers";
 import { config } from "../config";
 
 const router: IRouter = Router();
@@ -18,6 +19,7 @@ router.use(recruiterCompanyRegistrationRouter);
 if (config.recruiter.liveEnabled) {
   router.use(recruiterRouter);
   router.use(recruiterApplicationsRouter);
+  router.use(createOffersRouter());
 }
 
 export default router;

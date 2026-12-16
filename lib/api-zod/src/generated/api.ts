@@ -545,7 +545,7 @@ export const ListApplicationsResponseItem = zod.object({
   "salaryExpectation": zod.number().nullish(),
   "createdAt": zod.string().optional()
 }).optional(),
-  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'rejected', 'withdrawn']),
+  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'hired', 'offer_declined', 'rejected', 'withdrawn']),
   "stage": zod.enum(['applied', 'screening', 'interview', 'decision', 'offer', 'hired', 'rejected']),
   "resumeUrl": zod.string().nullish(),
   "coverLetter": zod.string().nullish(),
@@ -635,7 +635,7 @@ export const CreateApplicationResponse = zod.object({
   "salaryExpectation": zod.number().nullish(),
   "createdAt": zod.string().optional()
 }).optional(),
-  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'rejected', 'withdrawn']),
+  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'hired', 'offer_declined', 'rejected', 'withdrawn']),
   "stage": zod.enum(['applied', 'screening', 'interview', 'decision', 'offer', 'hired', 'rejected']),
   "resumeUrl": zod.string().nullish(),
   "coverLetter": zod.string().nullish(),
@@ -722,7 +722,7 @@ export const GetApplicationResponse = zod.object({
   "salaryExpectation": zod.number().nullish(),
   "createdAt": zod.string().optional()
 }).optional(),
-  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'rejected', 'withdrawn']),
+  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'hired', 'offer_declined', 'rejected', 'withdrawn']),
   "stage": zod.enum(['applied', 'screening', 'interview', 'decision', 'offer', 'hired', 'rejected']),
   "resumeUrl": zod.string().nullish(),
   "coverLetter": zod.string().nullish(),
@@ -816,7 +816,7 @@ export const UpdateApplicationResponse = zod.object({
   "salaryExpectation": zod.number().nullish(),
   "createdAt": zod.string().optional()
 }).optional(),
-  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'rejected', 'withdrawn']),
+  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'hired', 'offer_declined', 'rejected', 'withdrawn']),
   "stage": zod.enum(['applied', 'screening', 'interview', 'decision', 'offer', 'hired', 'rejected']),
   "resumeUrl": zod.string().nullish(),
   "coverLetter": zod.string().nullish(),
@@ -1327,7 +1327,7 @@ export const ListInterviewsResponseItem = zod.object({
   "salaryExpectation": zod.number().nullish(),
   "createdAt": zod.string().optional()
 }).optional(),
-  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'rejected', 'withdrawn']),
+  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'hired', 'offer_declined', 'rejected', 'withdrawn']),
   "stage": zod.enum(['applied', 'screening', 'interview', 'decision', 'offer', 'hired', 'rejected']),
   "resumeUrl": zod.string().nullish(),
   "coverLetter": zod.string().nullish(),
@@ -1432,7 +1432,7 @@ export const CreateInterviewResponse = zod.object({
   "salaryExpectation": zod.number().nullish(),
   "createdAt": zod.string().optional()
 }).optional(),
-  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'rejected', 'withdrawn']),
+  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'hired', 'offer_declined', 'rejected', 'withdrawn']),
   "stage": zod.enum(['applied', 'screening', 'interview', 'decision', 'offer', 'hired', 'rejected']),
   "resumeUrl": zod.string().nullish(),
   "coverLetter": zod.string().nullish(),
@@ -1531,7 +1531,7 @@ export const GetInterviewResponse = zod.object({
   "salaryExpectation": zod.number().nullish(),
   "createdAt": zod.string().optional()
 }).optional(),
-  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'rejected', 'withdrawn']),
+  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'hired', 'offer_declined', 'rejected', 'withdrawn']),
   "stage": zod.enum(['applied', 'screening', 'interview', 'decision', 'offer', 'hired', 'rejected']),
   "resumeUrl": zod.string().nullish(),
   "coverLetter": zod.string().nullish(),
@@ -1638,7 +1638,7 @@ export const UpdateInterviewResponse = zod.object({
   "salaryExpectation": zod.number().nullish(),
   "createdAt": zod.string().optional()
 }).optional(),
-  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'rejected', 'withdrawn']),
+  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'hired', 'offer_declined', 'rejected', 'withdrawn']),
   "stage": zod.enum(['applied', 'screening', 'interview', 'decision', 'offer', 'hired', 'rejected']),
   "resumeUrl": zod.string().nullish(),
   "coverLetter": zod.string().nullish(),
@@ -1913,7 +1913,7 @@ export const ListOffersResponseItem = zod.object({
   "salaryExpectation": zod.number().nullish(),
   "createdAt": zod.string().optional()
 }).optional(),
-  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'rejected', 'withdrawn']),
+  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'hired', 'offer_declined', 'rejected', 'withdrawn']),
   "stage": zod.enum(['applied', 'screening', 'interview', 'decision', 'offer', 'hired', 'rejected']),
   "resumeUrl": zod.string().nullish(),
   "coverLetter": zod.string().nullish(),
@@ -1928,7 +1928,7 @@ export const ListOffersResponseItem = zod.object({
   "currency": zod.string().nullish(),
   "startDate": zod.string().nullish(),
   "expiryDate": zod.string().nullish(),
-  "status": zod.enum(['draft', 'sent', 'accepted', 'declined', 'expired', 'negotiating']),
+  "status": zod.enum(['draft', 'sent', 'accepted', 'declined', 'withdrawn', 'expired']),
   "notes": zod.string().nullish(),
   "offerLetterUrl": zod.string().nullish(),
   "createdAt": zod.string()
@@ -2018,7 +2018,7 @@ export const CreateOfferResponse = zod.object({
   "salaryExpectation": zod.number().nullish(),
   "createdAt": zod.string().optional()
 }).optional(),
-  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'rejected', 'withdrawn']),
+  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'hired', 'offer_declined', 'rejected', 'withdrawn']),
   "stage": zod.enum(['applied', 'screening', 'interview', 'decision', 'offer', 'hired', 'rejected']),
   "resumeUrl": zod.string().nullish(),
   "coverLetter": zod.string().nullish(),
@@ -2033,7 +2033,7 @@ export const CreateOfferResponse = zod.object({
   "currency": zod.string().nullish(),
   "startDate": zod.string().nullish(),
   "expiryDate": zod.string().nullish(),
-  "status": zod.enum(['draft', 'sent', 'accepted', 'declined', 'expired', 'negotiating']),
+  "status": zod.enum(['draft', 'sent', 'accepted', 'declined', 'withdrawn', 'expired']),
   "notes": zod.string().nullish(),
   "offerLetterUrl": zod.string().nullish(),
   "createdAt": zod.string()
@@ -2117,7 +2117,7 @@ export const GetOfferResponse = zod.object({
   "salaryExpectation": zod.number().nullish(),
   "createdAt": zod.string().optional()
 }).optional(),
-  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'rejected', 'withdrawn']),
+  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'hired', 'offer_declined', 'rejected', 'withdrawn']),
   "stage": zod.enum(['applied', 'screening', 'interview', 'decision', 'offer', 'hired', 'rejected']),
   "resumeUrl": zod.string().nullish(),
   "coverLetter": zod.string().nullish(),
@@ -2132,7 +2132,7 @@ export const GetOfferResponse = zod.object({
   "currency": zod.string().nullish(),
   "startDate": zod.string().nullish(),
   "expiryDate": zod.string().nullish(),
-  "status": zod.enum(['draft', 'sent', 'accepted', 'declined', 'expired', 'negotiating']),
+  "status": zod.enum(['draft', 'sent', 'accepted', 'declined', 'withdrawn', 'expired']),
   "notes": zod.string().nullish(),
   "offerLetterUrl": zod.string().nullish(),
   "createdAt": zod.string()
@@ -2225,7 +2225,7 @@ export const UpdateOfferResponse = zod.object({
   "salaryExpectation": zod.number().nullish(),
   "createdAt": zod.string().optional()
 }).optional(),
-  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'rejected', 'withdrawn']),
+  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'hired', 'offer_declined', 'rejected', 'withdrawn']),
   "stage": zod.enum(['applied', 'screening', 'interview', 'decision', 'offer', 'hired', 'rejected']),
   "resumeUrl": zod.string().nullish(),
   "coverLetter": zod.string().nullish(),
@@ -2240,7 +2240,7 @@ export const UpdateOfferResponse = zod.object({
   "currency": zod.string().nullish(),
   "startDate": zod.string().nullish(),
   "expiryDate": zod.string().nullish(),
-  "status": zod.enum(['draft', 'sent', 'accepted', 'declined', 'expired', 'negotiating']),
+  "status": zod.enum(['draft', 'sent', 'accepted', 'declined', 'withdrawn', 'expired']),
   "notes": zod.string().nullish(),
   "offerLetterUrl": zod.string().nullish(),
   "createdAt": zod.string()
@@ -2329,7 +2329,7 @@ export const RespondToOfferResponse = zod.object({
   "salaryExpectation": zod.number().nullish(),
   "createdAt": zod.string().optional()
 }).optional(),
-  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'rejected', 'withdrawn']),
+  "status": zod.enum(['applied', 'reviewing', 'shortlisted', 'interviewing', 'offered', 'hired', 'offer_declined', 'rejected', 'withdrawn']),
   "stage": zod.enum(['applied', 'screening', 'interview', 'decision', 'offer', 'hired', 'rejected']),
   "resumeUrl": zod.string().nullish(),
   "coverLetter": zod.string().nullish(),
@@ -2344,7 +2344,7 @@ export const RespondToOfferResponse = zod.object({
   "currency": zod.string().nullish(),
   "startDate": zod.string().nullish(),
   "expiryDate": zod.string().nullish(),
-  "status": zod.enum(['draft', 'sent', 'accepted', 'declined', 'expired', 'negotiating']),
+  "status": zod.enum(['draft', 'sent', 'accepted', 'declined', 'withdrawn', 'expired']),
   "notes": zod.string().nullish(),
   "offerLetterUrl": zod.string().nullish(),
   "createdAt": zod.string()
