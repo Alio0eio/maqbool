@@ -205,6 +205,37 @@ keys restrict deletion; application/status-expiry indexes support scoped
 queries. A partial unique index on draft/sent records allows one active offer
 per application while retaining terminal offers for history.
 
+Offer authorization and active-offer enforcement:
+
+1. Candidate identity comes from the authenticated user's ID. Candidate offer
+   lists join through `applications.candidate_id` to `candidate_profiles.user_id`;
+   offer detail and response operations perform the same ownership check before
+   returning or changing an offer. Non-owned offer IDs return 404.
+2. Recruiter authorization derives the company from the offer/application/job
+   relationship, then requires an active `company_members` row for the
+   authenticated recruiter and checks its tenant role with the existing
+   `offers.manage` capability map. Creation and every recruiter list, detail,
+   edit, send, and withdraw operation use this check. No client-supplied company
+   ID is used as authorization evidence.
+3. PostgreSQL enforces one draft or sent offer per application with
+   `offers_one_active_per_application_idx`, a partial unique index on
+   `application_id` where `status IN ('draft', 'sent')`. It was created in
+   migration `0009_nasty_richard_fisk.sql` and is represented in the Drizzle
+   schema. Accepted, declined, withdrawn, and expired rows do not block a new
+   offer. A `23505` violation during offer creation becomes a 409
+   `ACTIVE_OFFER_EXISTS` response.
+4. Focused regression tests cover ownership failures for candidate responses,
+   cross-company/inactive/insufficient-permission recruiter access across
+   management operations, client-supplied company IDs, terminal offer history,
+   uniqueness conflicts, and concurrent creation attempts.
+
+Verification command:
+
+```powershell
+pnpm --filter @workspace/api-server exec tsx --test src/offer-workflow.test.ts
+pnpm --filter @workspace/api-server typecheck
+```
+
 ### 2.10 `interviews` table
 
 This table stores interviews associated with applications.

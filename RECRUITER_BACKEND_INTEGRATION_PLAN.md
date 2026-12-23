@@ -792,10 +792,13 @@ and completion deadline survive reload and have audit records.
    prior eligible status. Every application status transition and its
    offer-specific event use the centralized transition service in the same
    database transaction as the offer update.
-2. Candidate access is derived from the authenticated candidate's ownership
-   of the application. Recruiter access is derived from application → job →
-   company and an active member with `offers.manage`. A partial unique index
-   prevents concurrent draft/sent offers for one application.
+2. [x] Candidate access is derived from the authenticated user's candidate
+   profile and application ownership; offer IDs alone never authorize access.
+   Recruiter access is derived from application → job → company and an active
+   company member with `offers.manage`. PostgreSQL's partial unique index in
+   migration `0009_nasty_richard_fisk.sql` prevents concurrent draft/sent
+   offers for one application while allowing terminal offer history. A
+   uniqueness conflict returns HTTP 409.
 3. Expiration is enforced when offers are listed, retrieved, withdrawn, or
    answered. Due offers are transitioned atomically to `expired`; no periodic
    background expiration worker is configured yet.
