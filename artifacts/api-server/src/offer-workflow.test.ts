@@ -77,6 +77,7 @@ function createOfferDatabase(
     candidateUserId?: number;
     membershipRole?:
       "owner" | "admin" | "recruiter" | "hiring_manager" | "billing_admin";
+    membershipStatus?: "active" | "invited" | "inactive";
     membershipCompanyId?: number;
     eventInsertFails?: boolean;
   } = {},
@@ -156,11 +157,10 @@ function createOfferDatabase(
             ];
           }
           if (table === companyMembers) {
-            const userId = selection && "role" in selection ? 30 : 30;
             return options.membershipRole &&
+              (options.membershipStatus ?? "active") === "active" &&
               (options.membershipCompanyId ?? current.application.companyId) ===
-                current.application.companyId &&
-              userId === 30
+                current.application.companyId
               ? [{ role: options.membershipRole }]
               : [];
           }
@@ -579,6 +579,29 @@ describe("offer workflow", () => {
     );
   });
 
+  it("rejects candidate responses when the authenticated user does not own the offer", async () => {
+    for (const response of ["accepted", "declined"] as const) {
+      const fake = createOfferDatabase({
+        applicationStatus: "offered",
+        offer: { status: "sent" },
+      });
+      await assert.rejects(
+        respondToOffer(fake.database, {
+          offerId: 91,
+          actorUserId: 71,
+          response,
+        }),
+        (error: unknown) =>
+          error instanceof Error &&
+          "statusCode" in error &&
+          error.statusCode === 404,
+      );
+      assert.equal(fake.offer?.status, "sent");
+      assert.equal(fake.application.status, "offered");
+      assert.equal(fake.events.length, 0);
+    }
+  });
+
   it("rejects ineligible applications, cross-company recruiters, and repeat sends", async () => {
     const ineligible = createOfferDatabase({
       applicationStatus: "rejected",
@@ -638,6 +661,137 @@ describe("offer workflow", () => {
     );
   });
 
+  it("requires active offers.manage membership for every recruiter operation", async () => {
+    const operations = [
+      (database: never) =>
+        createDraftOffer(database, {
+          applicationId: 41,
+          actorUserId: 30,
+          terms,
+        }),
+      (database: never) =>
+        listRecruiterOffers(database, {
+          applicationId: 41,
+          actorUserId: 30,
+        }),
+      (database: never) =>
+        getRecruiterOffer(database, { offerId: 91, actorUserId: 30 }),
+      (database: never) =>
+        updateDraftOffer(database, {
+          offerId: 91,
+          actorUserId: 30,
+          terms: { salary: 95000 },
+        }),
+      (database: never) =>
+        sendOffer(database, { offerId: 91, actorUserId: 30 }),
+      (database: never) =>
+        withdrawOffer(database, { offerId: 91, actorUserId: 30 }),
+    ];
+    const membershipCases = [
+      {
+        membership: {
+          membershipRole: "recruiter" as const,
+          membershipCompanyId: 11,
+        },
+        statusCode: 404,
+      },
+      {
+        membership: {
+          membershipRole: "recruiter" as const,
+          membershipStatus: "inactive" as const,
+        },
+        statusCode: 404,
+      },
+      {
+        membership: { membershipRole: "billing_admin" as const },
+        statusCode: 403,
+      },
+    ];
+
+    for (const membershipCase of membershipCases) {
+      for (const [index, operation] of operations.entries()) {
+        const offerStatus = index === 5 ? "sent" : "draft";
+        const fake = createOfferDatabase({
+          ...membershipCase.membership,
+          offer: { status: offerStatus },
+        });
+        await assert.rejects(
+          operation(fake.database),
+          (error: unknown) =>
+            error instanceof Error &&
+            "statusCode" in error &&
+            error.statusCode === membershipCase.statusCode,
+        );
+        assert.equal(fake.offer?.status, offerStatus);
+      }
+    }
+  });
+
+  it("maps active-offer uniqueness violations to conflicts and permits a new offer after terminal statuses", async () => {
+    for (const activeStatus of ["draft", "sent"] as const) {
+      const fake = createOfferDatabase({
+        membershipRole: "recruiter",
+        offer: { status: activeStatus },
+      });
+      await assert.rejects(
+        createDraftOffer(fake.database, {
+          applicationId: 41,
+          actorUserId: 30,
+          terms,
+        }),
+        (error: unknown) =>
+          error instanceof Error &&
+          "statusCode" in error &&
+          error.statusCode === 409 &&
+          "code" in error &&
+          error.code === "ACTIVE_OFFER_EXISTS",
+      );
+    }
+
+    for (const terminalStatus of [
+      "accepted",
+      "declined",
+      "withdrawn",
+      "expired",
+    ] as const) {
+      const fake = createOfferDatabase({
+        membershipRole: "recruiter",
+        offer: { status: terminalStatus },
+      });
+      const created = await createDraftOffer(fake.database, {
+        applicationId: 41,
+        actorUserId: 30,
+        terms,
+      });
+      assert.equal(created.status, "draft");
+    }
+  });
+
+  it("allows only one successful concurrent active-offer creation", async () => {
+    const fake = createOfferDatabase({ membershipRole: "recruiter" });
+    const results = await Promise.allSettled([
+      createDraftOffer(fake.database, {
+        applicationId: 41,
+        actorUserId: 30,
+        terms,
+      }),
+      createDraftOffer(fake.database, {
+        applicationId: 41,
+        actorUserId: 30,
+        terms,
+      }),
+    ]);
+
+    assert.equal(
+      results.filter((result) => result.status === "fulfilled").length,
+      1,
+    );
+    const failure = results.find((result) => result.status === "rejected");
+    assert.ok(failure && failure.status === "rejected");
+    assert.equal(failure.reason.statusCode, 409);
+    assert.equal(failure.reason.code, "ACTIVE_OFFER_EXISTS");
+  });
+
   it("rolls back offer, application status, and event when event insertion fails", async () => {
     const fake = createOfferDatabase({
       membershipRole: "recruiter",
@@ -669,6 +823,10 @@ describe("offer workflow", () => {
     );
     assert.equal(
       createOfferSchema.safeParse({ ...terms, extra: "untrusted" }).success,
+      false,
+    );
+    assert.equal(
+      createOfferSchema.safeParse({ ...terms, companyId: 9 }).success,
       false,
     );
   });
