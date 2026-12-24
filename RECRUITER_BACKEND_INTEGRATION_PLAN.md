@@ -799,9 +799,12 @@ and completion deadline survive reload and have audit records.
    migration `0009_nasty_richard_fisk.sql` prevents concurrent draft/sent
    offers for one application while allowing terminal offer history. A
    uniqueness conflict returns HTTP 409.
-3. Expiration is enforced when offers are listed, retrieved, withdrawn, or
-   answered. Due offers are transitioned atomically to `expired`; no periodic
-   background expiration worker is configured yet.
+3. [x] Enforce lazy expiration when offers are listed, retrieved, withdrawn,
+   or answered. Database-clock conditional updates serialize expiry with
+   acceptance/rejection and withdrawal; the offer, application restoration,
+   and expiration event commit atomically. Expired action attempts return
+   `409 OFFER_EXPIRED` with the updated offer ID and status. No periodic
+   background expiration worker or scheduler is configured.
 4. Add conversation/message/read receipts, notification generation, and
    status-update delivery. Reuse shared Inbox; implement idempotency and
    delivery state.

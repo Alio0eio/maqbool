@@ -1669,16 +1669,24 @@ events share one transaction.
 | `POST /api/candidates/offers/:offerId/decline` | Decline an owned sent offer, optionally with a response message, transitioning `offered` → `offer_declined`. |
 
 Offer expiration transitions `offered` back to the saved eligible status and
-records `offer_expired`. Expired offers are reconciled transactionally on
-recruiter/candidate offer listing, detail retrieval, and response/withdrawal
-attempts. No periodic expiration worker is configured; an offer not queried
-after its expiry timestamp remains marked sent until the next such operation,
-but cannot be accepted after the deadline.
+records `offer_expired` in the same transaction that marks the offer `expired`.
+Expiry is lazy: recruiter and candidate listings reconcile due offers,
+candidate/recruiter detail retrieval returns the updated status, and
+withdrawal/accept/decline attempts reconcile due offers before returning
+`409 OFFER_EXPIRED` with the offer ID and `expired` status in error details.
+The candidate listing continues to include only sent offers, so expired offers
+are removed from the available-offers list after reconciliation. Conditional
+database updates compare expiry against PostgreSQL `clock_timestamp()` and
+require the expected offer status, preventing a response or withdrawal from
+winning a race with expiry. No periodic expiration worker or scheduler is
+configured; an offer not queried after its expiry timestamp remains marked
+sent until the next listing, retrieval, or action.
 
 `artifacts/api-server/src/offer-workflow.test.ts` covers draft create/edit,
 send/withdraw, accept/decline, invalid transitions, duplicate/concurrent
-responses, expiry, candidate ownership, cross-company access, event metadata,
-and rollback. The migration and generated Drizzle metadata are committed and
+responses, expiry during listing/retrieval/actions, concurrent expiry and
+response, candidate ownership, cross-company access, event metadata, and
+rollback of expiration when event recording fails. The migration and generated Drizzle metadata are committed and
 the configured database was synchronized with `pnpm --filter @workspace/db
 run push`; apply the schema to any other target database before deploying the
 endpoints.
