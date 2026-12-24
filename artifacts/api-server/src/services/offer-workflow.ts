@@ -1,4 +1,4 @@
-import { and, eq, lte } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import {
   applications,
   candidateProfiles,
@@ -19,7 +19,11 @@ import { transitionApplicationInTransaction } from "./application-workflow";
 
 type OfferTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type ApplicationStatus = Application["status"];
-type HttpError = Error & { statusCode: number; code: string };
+type HttpError = Error & {
+  statusCode: number;
+  code: string;
+  details?: unknown;
+};
 const eligibleApplicationStatuses: readonly ApplicationStatus[] = [
   "applied",
   "reviewing",
@@ -31,11 +35,19 @@ function createHttpError(
   message: string,
   statusCode: number,
   code: string,
+  details?: unknown,
 ): HttpError {
   const error = new Error(message) as HttpError;
   error.statusCode = statusCode;
   error.code = code;
+  if (details !== undefined) error.details = details;
   return error;
+}
+
+function createExpiredOfferError(offer: Pick<Offer, "id" | "status">): HttpError {
+  return createHttpError("Offer has expired", 409, "OFFER_EXPIRED", {
+    offer: { id: offer.id, status: offer.status },
+  });
 }
 
 function isUniqueViolation(error: unknown): boolean {
@@ -202,6 +214,23 @@ async function expireLockedOffer(
     );
   }
   const now = new Date();
+  const [expired] = await transaction
+    .update(offers)
+    .set({ status: "expired", updatedAt: now })
+    .where(
+      and(
+        eq(offers.id, offer.id),
+        eq(offers.status, "sent"),
+        sql`${offers.expiresAt} <= clock_timestamp()`,
+      ),
+    )
+    .returning();
+  if (!expired)
+    throw createHttpError(
+      "Offer changed before expiration",
+      409,
+      "OFFER_STALE",
+    );
   await transitionApplicationInTransaction(transaction, {
     applicationId: offer.applicationId,
     actorUserId,
@@ -214,18 +243,25 @@ async function expireLockedOffer(
       triggeredBy: "expiry_check",
     }),
   });
-  const [expired] = await transaction
-    .update(offers)
-    .set({ status: "expired", updatedAt: now })
-    .where(and(eq(offers.id, offer.id), eq(offers.status, "sent")))
-    .returning();
-  if (!expired)
-    throw createHttpError(
-      "Offer changed before expiration",
-      409,
-      "OFFER_STALE",
-    );
   return expired;
+}
+
+async function isOfferDueInTransaction(
+  transaction: OfferTransaction,
+  offerId: number,
+): Promise<boolean> {
+  const [due] = await transaction
+    .select({ id: offers.id })
+    .from(offers)
+    .where(
+      and(
+        eq(offers.id, offerId),
+        eq(offers.status, "sent"),
+        sql`${offers.expiresAt} <= clock_timestamp()`,
+      ),
+    )
+    .limit(1);
+  return Boolean(due);
 }
 
 async function expireOfferIfDueInTransaction(
@@ -237,7 +273,7 @@ async function expireOfferIfDueInTransaction(
   if (
     offer.status !== "sent" ||
     !offer.expiresAt ||
-    offer.expiresAt.getTime() > Date.now()
+    !(await isOfferDueInTransaction(transaction, offer.id))
   ) {
     return offer;
   }
@@ -432,22 +468,12 @@ export async function withdrawOffer(
     const offer = await getLockedOffer(transaction, input.offerId);
     await getMembership(transaction, input.actorUserId, offer.companyId);
     if (offer.status !== "sent") {
+      if (offer.status === "expired") throw createExpiredOfferError(offer);
       throw createHttpError(
         "Only sent offers can be withdrawn",
         409,
         "INVALID_OFFER_TRANSITION",
       );
-    }
-    if (offer.expiresAt && offer.expiresAt.getTime() <= Date.now()) {
-      return {
-        offer: await expireLockedOffer(
-          transaction,
-          offer,
-          input.actorUserId,
-          "recruiter",
-        ),
-        expired: true,
-      };
     }
     const previousStatus = offer.previousApplicationStatus;
     if (
@@ -462,6 +488,37 @@ export async function withdrawOffer(
       );
     }
     const now = new Date();
+    const [withdrawn] = await transaction
+      .update(offers)
+      .set({ status: "withdrawn", updatedAt: now })
+      .where(
+        and(
+          eq(offers.id, offer.id),
+          eq(offers.status, "sent"),
+          or(
+            isNull(offers.expiresAt),
+            sql`${offers.expiresAt} > clock_timestamp()`,
+          ),
+        ),
+      )
+      .returning();
+    if (!withdrawn && offer.expiresAt) {
+      return {
+        offer: await expireLockedOffer(
+          transaction,
+          offer,
+          input.actorUserId,
+          "recruiter",
+        ),
+        expired: true,
+      };
+    }
+    if (!withdrawn)
+      throw createHttpError(
+        "Offer changed before it could be withdrawn",
+        409,
+        "OFFER_STALE",
+      );
     await transitionApplicationInTransaction(transaction, {
       applicationId: offer.applicationId,
       actorUserId: input.actorUserId,
@@ -471,21 +528,10 @@ export async function withdrawOffer(
       eventType: "offer_withdrawn",
       eventMetadata: offerEventMetadata(offer),
     });
-    const [withdrawn] = await transaction
-      .update(offers)
-      .set({ status: "withdrawn", updatedAt: now })
-      .where(and(eq(offers.id, offer.id), eq(offers.status, "sent")))
-      .returning();
-    if (!withdrawn)
-      throw createHttpError(
-        "Offer changed before it could be withdrawn",
-        409,
-        "OFFER_STALE",
-      );
     return { offer: withdrawn, expired: false };
   });
   if (result.expired)
-    throw createHttpError("Offer has expired", 409, "OFFER_EXPIRED");
+    throw createExpiredOfferError(result.offer);
   return result.offer;
 }
 
@@ -504,13 +550,44 @@ export async function respondToOffer(
       throw createHttpError("Offer not found", 404, "OFFER_NOT_FOUND");
     }
     if (offer.status !== "sent") {
+      if (offer.status === "expired") throw createExpiredOfferError(offer);
       throw createHttpError(
         "Offer cannot be answered in its current state",
         409,
         "INVALID_OFFER_TRANSITION",
       );
     }
-    if (offer.expiresAt && offer.expiresAt.getTime() <= Date.now()) {
+    if (offer.applicationStatus !== "offered") {
+      throw createHttpError(
+        "Offer cannot be answered in its current state",
+        409,
+        "INVALID_OFFER_TRANSITION",
+      );
+    }
+    const now = new Date();
+    const [responded] = await transaction
+      .update(offers)
+      .set({
+        status: input.response,
+        respondedAt: now,
+        candidateResponseMessage:
+          input.response === "declined"
+            ? (input.responseMessage ?? null)
+            : null,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(offers.id, offer.id),
+          eq(offers.status, "sent"),
+          or(
+            isNull(offers.expiresAt),
+            sql`${offers.expiresAt} > clock_timestamp()`,
+          ),
+        ),
+      )
+      .returning();
+    if (!responded && offer.expiresAt) {
       return {
         offer: await expireLockedOffer(
           transaction,
@@ -521,14 +598,12 @@ export async function respondToOffer(
         expired: true,
       };
     }
-    if (offer.applicationStatus !== "offered") {
+    if (!responded)
       throw createHttpError(
-        "Offer cannot be answered in its current state",
+        "Offer changed before it could be answered",
         409,
-        "INVALID_OFFER_TRANSITION",
+        "OFFER_STALE",
       );
-    }
-    const now = new Date();
     await transitionApplicationInTransaction(transaction, {
       applicationId: offer.applicationId,
       actorUserId: input.actorUserId,
@@ -544,29 +619,10 @@ export async function respondToOffer(
             : null,
       }),
     });
-    const [responded] = await transaction
-      .update(offers)
-      .set({
-        status: input.response,
-        respondedAt: now,
-        candidateResponseMessage:
-          input.response === "declined"
-            ? (input.responseMessage ?? null)
-            : null,
-        updatedAt: now,
-      })
-      .where(and(eq(offers.id, offer.id), eq(offers.status, "sent")))
-      .returning();
-    if (!responded)
-      throw createHttpError(
-        "Offer changed before it could be answered",
-        409,
-        "OFFER_STALE",
-      );
     return { offer: responded, expired: false };
   });
   if (result.expired)
-    throw createHttpError("Offer has expired", 409, "OFFER_EXPIRED");
+    throw createExpiredOfferError(result.offer);
   return result.offer;
 }
 
@@ -609,7 +665,7 @@ export async function listRecruiterOffers(
         and(
           eq(offers.applicationId, input.applicationId),
           eq(offers.status, "sent"),
-          lte(offers.expiresAt, new Date()),
+          sql`${offers.expiresAt} <= clock_timestamp()`,
         ),
       )
       .orderBy(offers.id);
@@ -665,7 +721,7 @@ export async function listCandidateOffers(
         and(
           eq(candidateProfiles.userId, input.actorUserId),
           eq(offers.status, "sent"),
-          lte(offers.expiresAt, new Date()),
+          sql`${offers.expiresAt} <= clock_timestamp()`,
         ),
       )
       .orderBy(offers.applicationId, offers.id);

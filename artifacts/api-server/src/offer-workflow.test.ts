@@ -166,6 +166,23 @@ function createOfferDatabase(
           }
           if (table === offers) {
             if (!current.offer) return [];
+            if (
+              selection &&
+              "status" in selection &&
+              current.offer.status !== "sent"
+            ) {
+              return [];
+            }
+            if (
+              selection &&
+              Object.keys(selection).length === 1 &&
+              "id" in selection &&
+              (current.offer.status !== "sent" ||
+                !current.offer.expiresAt ||
+                current.offer.expiresAt.getTime() > Date.now())
+            ) {
+              return [];
+            }
             return [current.offer];
           }
           return [];
@@ -265,6 +282,33 @@ function createOfferDatabase(
                 ];
               }
               if (table === offers && current.offer) {
+                const expectedStatus =
+                  values.status === "expired"
+                    ? "sent"
+                    : values.status === "sent"
+                      ? "draft"
+                      : values.status === "accepted" ||
+                          values.status === "declined" ||
+                          values.status === "withdrawn"
+                        ? "sent"
+                        : "draft";
+                if (current.offer.status !== expectedStatus) return [];
+                if (
+                  values.status === "expired" &&
+                  (!current.offer.expiresAt ||
+                    current.offer.expiresAt.getTime() > Date.now())
+                ) {
+                  return [];
+                }
+                if (
+                  (values.status === "accepted" ||
+                    values.status === "declined" ||
+                    values.status === "withdrawn") &&
+                  current.offer.expiresAt &&
+                  current.offer.expiresAt.getTime() <= Date.now()
+                ) {
+                  return [];
+                }
                 Object.assign(current.offer, values);
                 return [{ ...current.offer }];
               }
@@ -513,6 +557,185 @@ describe("offer workflow", () => {
     );
     assert.equal(responseFake.offer?.status, "expired");
     assert.equal(responseFake.application.status, "applied");
+  });
+
+  it("expires offers during lists and detail retrieval and exposes the updated status", async () => {
+    const recruiter = createOfferDatabase({
+      applicationStatus: "offered",
+      membershipRole: "recruiter",
+      offer: { expiresAt: new Date(Date.now() - 1000) },
+    });
+    const recruiterOffers = await listRecruiterOffers(recruiter.database, {
+      applicationId: 41,
+      actorUserId: 30,
+    });
+    assert.equal(recruiterOffers[0]?.status, "expired");
+    assert.equal(recruiter.application.status, "applied");
+
+    const recruiterDetail = createOfferDatabase({
+      applicationStatus: "offered",
+      membershipRole: "recruiter",
+      offer: { expiresAt: new Date(Date.now() - 1000) },
+    });
+    const recruiterOffer = await getRecruiterOffer(recruiterDetail.database, {
+      offerId: 91,
+      actorUserId: 30,
+    });
+    assert.equal(recruiterOffer.status, "expired");
+    assert.equal(recruiterDetail.application.status, "applied");
+
+    const candidate = createOfferDatabase({
+      applicationStatus: "offered",
+      offer: { expiresAt: new Date(Date.now() - 1000) },
+    });
+    const candidateOffer = await getCandidateOffer(candidate.database, {
+      offerId: 91,
+      actorUserId: 70,
+    });
+    assert.equal(candidateOffer.status, "expired");
+    assert.equal(candidate.application.status, "applied");
+
+    const listedCandidate = createOfferDatabase({
+      applicationStatus: "offered",
+      offer: { expiresAt: new Date(Date.now() - 1000) },
+    });
+    assert.deepEqual(
+      await listCandidateOffers(listedCandidate.database, {
+        actorUserId: 70,
+      }),
+      [],
+    );
+    assert.equal(listedCandidate.offer?.status, "expired");
+    assert.equal(listedCandidate.application.status, "applied");
+  });
+
+  it("serializes expiration against candidate responses and rejects expired withdrawal or decline", async () => {
+    const concurrent = createOfferDatabase({
+      applicationStatus: "offered",
+      offer: { expiresAt: new Date(Date.now() - 1000) },
+    });
+    const results = await Promise.allSettled([
+      expireOfferIfDue(concurrent.database, {
+        offerId: 91,
+        actorUserId: 70,
+        actorRole: "candidate",
+      }),
+      respondToOffer(concurrent.database, {
+        offerId: 91,
+        actorUserId: 70,
+        response: "accepted",
+      }),
+    ]);
+    assert.equal(concurrent.offer?.status, "expired");
+    assert.equal(concurrent.application.status, "applied");
+    assert.equal(
+      concurrent.events.filter((event) => event.type === "offer_expired")
+        .length,
+      1,
+    );
+    assert.equal(
+      results.filter(
+        (result) => result.status === "rejected" &&
+          result.reason?.code === "OFFER_EXPIRED",
+      ).length,
+      1,
+    );
+
+    const declined = createOfferDatabase({
+      applicationStatus: "offered",
+      offer: { expiresAt: new Date(Date.now() - 1000) },
+    });
+    await assert.rejects(
+      respondToOffer(declined.database, {
+        offerId: 91,
+        actorUserId: 70,
+        response: "declined",
+      }),
+      (error: unknown) =>
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "OFFER_EXPIRED" &&
+        "details" in error &&
+        (error.details as { offer?: { status?: string } }).offer?.status ===
+          "expired",
+    );
+    assert.equal(declined.offer?.status, "expired");
+    assert.equal(declined.application.status, "applied");
+
+    const withdrawn = createOfferDatabase({
+      applicationStatus: "offered",
+      membershipRole: "recruiter",
+      offer: { expiresAt: new Date(Date.now() - 1000) },
+    });
+    await assert.rejects(
+      withdrawOffer(withdrawn.database, { offerId: 91, actorUserId: 30 }),
+      (error: unknown) =>
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "OFFER_EXPIRED" &&
+        "details" in error &&
+        (error.details as { offer?: { status?: string } }).offer?.status ===
+          "expired",
+    );
+    assert.equal(withdrawn.offer?.status, "expired");
+    assert.equal(withdrawn.application.status, "applied");
+  });
+
+  it("rejects all actions on offers that are already expired", async () => {
+    const candidate = createOfferDatabase({
+      applicationStatus: "applied",
+      offer: { status: "expired" },
+    });
+    for (const response of ["accepted", "declined"] as const) {
+      await assert.rejects(
+        respondToOffer(candidate.database, {
+          offerId: 91,
+          actorUserId: 70,
+          response,
+        }),
+        (error: unknown) =>
+          error instanceof Error &&
+          "code" in error &&
+          error.code === "OFFER_EXPIRED",
+      );
+    }
+
+    const recruiter = createOfferDatabase({
+      applicationStatus: "applied",
+      membershipRole: "recruiter",
+      offer: { status: "expired" },
+    });
+    await assert.rejects(
+      withdrawOffer(recruiter.database, { offerId: 91, actorUserId: 30 }),
+      (error: unknown) =>
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "OFFER_EXPIRED",
+    );
+    assert.equal(candidate.offer?.status, "expired");
+    assert.equal(candidate.application.status, "applied");
+    assert.equal(recruiter.offer?.status, "expired");
+    assert.equal(recruiter.application.status, "applied");
+    assert.equal(candidate.events.length + recruiter.events.length, 0);
+  });
+
+  it("rolls back expiration if its application event cannot be recorded", async () => {
+    const fake = createOfferDatabase({
+      applicationStatus: "offered",
+      eventInsertFails: true,
+      offer: { expiresAt: new Date(Date.now() - 1000) },
+    });
+    await assert.rejects(
+      expireOfferIfDue(fake.database, {
+        offerId: 91,
+        actorUserId: 70,
+        actorRole: "candidate",
+      }),
+      /event insert failed/,
+    );
+    assert.equal(fake.offer?.status, "sent");
+    assert.equal(fake.application.status, "offered");
+    assert.equal(fake.events.length, 0);
   });
 
   it("limits candidate retrieval to the owner and hides draft offers", async () => {
