@@ -98,6 +98,18 @@ export const interviewStatusEnum = pgEnum("interview_status", [
   "completed",
   "cancelled",
 ]);
+export const notificationTypeEnum = pgEnum("notification_type", [
+  "application_update",
+  "interview_invite",
+  "offer_received",
+  "message",
+  "system",
+]);
+export const notificationDeliveryStatusEnum = pgEnum("notification_delivery_status", [
+  "pending",
+  "delivered",
+  "failed",
+]);
 
 export const users = pgTable(
   "users",
@@ -409,6 +421,158 @@ export const interviews = pgTable(
   (table) => [index("interviews_application_id_idx").on(table.applicationId)],
 );
 
+export const conversations = pgTable(
+  "conversations",
+  {
+    id: serial("id").primaryKey(),
+    applicationId: integer("application_id")
+      .notNull()
+      .references(() => applications.id, { onDelete: "cascade" }),
+    candidateUserId: integer("candidate_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    recruiterUserId: integer("recruiter_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("conversations_application_unique").on(table.applicationId),
+    index("conversations_candidate_user_idx").on(table.candidateUserId),
+    index("conversations_recruiter_user_idx").on(table.recruiterUserId),
+  ],
+);
+
+export const messages = pgTable(
+  "messages",
+  {
+    id: serial("id").primaryKey(),
+    conversationId: integer("conversation_id")
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    senderUserId: integer("sender_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    idempotencyKey: varchar("idempotency_key", { length: 200 }).notNull(),
+    content: text("content").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique("messages_sender_idempotency_unique").on(table.senderUserId, table.idempotencyKey),
+    index("messages_conversation_created_idx").on(table.conversationId, table.createdAt),
+    check(
+      "messages_content_valid",
+      sql`length(trim(${table.content})) between 1 and 5000`,
+    ),
+  ],
+);
+
+export const messageReadReceipts = pgTable(
+  "message_read_receipts",
+  {
+    id: serial("id").primaryKey(),
+    messageId: integer("message_id")
+      .notNull()
+      .references(() => messages.id, { onDelete: "cascade" }),
+    readerUserId: integer("reader_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    readAt: timestamp("read_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique("message_read_receipts_message_reader_unique").on(table.messageId, table.readerUserId),
+    index("message_read_receipts_reader_read_idx").on(table.readerUserId, table.readAt),
+  ],
+);
+
+export const notificationOutbox = pgTable(
+  "notification_outbox",
+  {
+    id: serial("id").primaryKey(),
+    recipientUserId: integer("recipient_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    type: notificationTypeEnum("type").notNull(),
+    title: varchar("title", { length: 200 }).notNull(),
+    body: text("body"),
+    actionUrl: text("action_url"),
+    messageId: integer("message_id").references(() => messages.id, { onDelete: "cascade" }),
+    applicationEventId: integer("application_event_id").references(
+      () => applicationEvents.id,
+      { onDelete: "cascade" },
+    ),
+    idempotencyKey: varchar("idempotency_key", { length: 200 }).notNull(),
+    deliveryStatus: notificationDeliveryStatusEnum("delivery_status").notNull().default("pending"),
+    deliveryAttemptCount: integer("delivery_attempt_count").notNull().default(0),
+    deliveryLastAttemptAt: timestamp("delivery_last_attempt_at", { withTimezone: true }),
+    deliveryDeliveredAt: timestamp("delivery_delivered_at", { withTimezone: true }),
+    deliveryLastError: text("delivery_last_error"),
+    deliveryNextAttemptAt: timestamp("delivery_next_attempt_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique("notification_outbox_idempotency_key_unique").on(table.idempotencyKey),
+    index("notification_outbox_retry_idx").on(table.deliveryStatus, table.deliveryNextAttemptAt),
+    check("notification_outbox_attempt_nonnegative", sql`${table.deliveryAttemptCount} >= 0`),
+    check(
+      "notification_outbox_source_exactly_one",
+      sql`(${table.messageId} is not null) <> (${table.applicationEventId} is not null)`,
+    ),
+    check(
+      "notification_outbox_delivery_timestamp_consistent",
+      sql`${table.deliveryStatus} = 'delivered' = (${table.deliveryDeliveredAt} is not null)`,
+    ),
+  ],
+);
+
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: serial("id").primaryKey(),
+    recipientUserId: integer("recipient_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    type: notificationTypeEnum("type").notNull(),
+    title: varchar("title", { length: 200 }).notNull(),
+    body: text("body"),
+    actionUrl: text("action_url"),
+    messageId: integer("message_id").references(() => messages.id, { onDelete: "cascade" }),
+    applicationEventId: integer("application_event_id").references(
+      () => applicationEvents.id,
+      { onDelete: "cascade" },
+    ),
+    deliveryOutboxId: integer("delivery_outbox_id")
+      .notNull()
+      .references(() => notificationOutbox.id, { onDelete: "cascade" }),
+    idempotencyKey: varchar("idempotency_key", { length: 200 }).notNull(),
+    isRead: boolean("is_read").notNull().default(false),
+    readAt: timestamp("read_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique("notifications_idempotency_key_unique").on(table.idempotencyKey),
+    unique("notifications_delivery_outbox_unique").on(table.deliveryOutboxId),
+    uniqueIndex("notifications_recipient_message_unique")
+      .on(table.recipientUserId, table.messageId)
+      .where(sql`${table.messageId} is not null`),
+    uniqueIndex("notifications_recipient_application_event_unique")
+      .on(table.recipientUserId, table.applicationEventId)
+      .where(sql`${table.applicationEventId} is not null`),
+    index("notifications_recipient_created_idx").on(table.recipientUserId, table.createdAt),
+    check(
+      "notifications_source_exactly_one",
+      sql`(${table.messageId} is not null) <> (${table.applicationEventId} is not null)`,
+    ),
+    check(
+      "notifications_read_timestamp_consistent",
+      sql`${table.isRead} = (${table.readAt} is not null)`,
+    ),
+  ],
+);
+
 export const insertUserSchema = createInsertSchema(users).omit({ id: true });
 export const insertCandidateProfileSchema = createInsertSchema(candidateProfiles).omit({ id: true });
 export const insertCompanySchema = createInsertSchema(companies).omit({ id: true });
@@ -421,6 +585,11 @@ export const insertApplicationSchema = createInsertSchema(applications).omit({ i
 export const insertApplicationEventSchema = createInsertSchema(applicationEvents).omit({ id: true });
 export const insertOfferSchema = createInsertSchema(offers).omit({ id: true });
 export const insertInterviewSchema = createInsertSchema(interviews).omit({ id: true });
+export const insertConversationSchema = createInsertSchema(conversations).omit({ id: true });
+export const insertMessageSchema = createInsertSchema(messages).omit({ id: true });
+export const insertMessageReadReceiptSchema = createInsertSchema(messageReadReceipts).omit({ id: true });
+export const insertNotificationOutboxSchema = createInsertSchema(notificationOutbox).omit({ id: true });
+export const insertNotificationSchema = createInsertSchema(notifications).omit({ id: true });
 
 export type User = typeof users.$inferSelect;
 export type InsertUser = z.infer<typeof insertUserSchema>;
@@ -444,6 +613,16 @@ export type Offer = typeof offers.$inferSelect;
 export type InsertOffer = z.infer<typeof insertOfferSchema>;
 export type Interview = typeof interviews.$inferSelect;
 export type InsertInterview = z.infer<typeof insertInterviewSchema>;
+export type Conversation = typeof conversations.$inferSelect;
+export type InsertConversation = z.infer<typeof insertConversationSchema>;
+export type Message = typeof messages.$inferSelect;
+export type InsertMessage = z.infer<typeof insertMessageSchema>;
+export type MessageReadReceipt = typeof messageReadReceipts.$inferSelect;
+export type InsertMessageReadReceipt = z.infer<typeof insertMessageReadReceiptSchema>;
+export type NotificationOutboxItem = typeof notificationOutbox.$inferSelect;
+export type InsertNotificationOutboxItem = z.infer<typeof insertNotificationOutboxSchema>;
+export type Notification = typeof notifications.$inferSelect;
+export type InsertNotification = z.infer<typeof insertNotificationSchema>;
 
 export type CoreSchema = {
   users: typeof users;
@@ -457,4 +636,9 @@ export type CoreSchema = {
   applicationEvents: typeof applicationEvents;
   offers: typeof offers;
   interviews: typeof interviews;
+  conversations: typeof conversations;
+  messages: typeof messages;
+  messageReadReceipts: typeof messageReadReceipts;
+  notificationOutbox: typeof notificationOutbox;
+  notifications: typeof notifications;
 };

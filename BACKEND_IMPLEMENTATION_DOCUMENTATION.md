@@ -65,11 +65,12 @@ candidate, application, or job fixtures:
    using their existing profile/jobs/applications/saved-jobs services and
    React Query keys.
 
-Interview questions and recording/submission/availability, notifications,
-screening question templates, job alerts, messages, and recruiter display
-fixtures remain mock-backed or simulated because their corresponding live APIs
-are outside the implemented backend scope. They are not used as fallback data
-for API errors in the candidate screens connected above.
+Interview questions and recording/submission/availability, screening question
+templates, and job alerts remain mock-backed or simulated because their live
+APIs are outside the implemented backend scope. Messaging and notification
+backend APIs are now available, but candidate and recruiter screens remain
+fixture-backed until frontend integration. Fixtures are not used as fallback
+data for API errors in the candidate screens connected above.
 
 Validation for this cleanup:
 
@@ -978,6 +979,107 @@ shape. A missing profile receives a `404` state and can be initialized with
 network errors show a retry action. No mock candidate or application fallback
 is used.
 
+## 3.24 Shared Inbox, conversations, and notification delivery
+
+The backend now extends the existing shared Inbox contract; it does not add a
+separate recruiter or candidate messaging system. The implementation uses
+Drizzle schema definitions in `lib/db/src/schema/core.ts`, migration
+`lib/db/drizzle/0010_shared_inbox_outbox.sql`, the shared route module
+`artifacts/api-server/src/routes/inbox.ts`, and the workflow services in
+`artifacts/api-server/src/services/`.
+
+### Persistence and authorization
+
+1. `conversations` associates one conversation with an application and records
+   its candidate and recruiter users. A unique application index prevents
+   parallel conversations for the same application.
+2. `messages` stores sender, content, timestamp, conversation, and a required
+   idempotency key. Database uniqueness on `(sender_user_id, idempotency_key)`
+   prevents duplicate messages; changed content or conversation on key reuse
+   is rejected. Message content is constrained to 1–5000 non-whitespace
+   characters.
+3. `message_read_receipts` stores reader and read timestamp, with a unique
+   `(message_id, reader_user_id)` constraint. A participant can mark received
+   messages read; own messages are not marked recipient-read. Repeating the
+   operation leaves the receipt unchanged.
+4. Candidate access is derived from the authenticated user and their own
+   application. Recruiter access is derived through application → job →
+   company and requires an active company membership with the existing
+   `messages.manage` capability. Conversation lookups conceal unauthorized
+   resources as not found. No global candidate directory access is granted.
+
+### API
+
+All routes are mounted beneath `/api` and require authentication:
+
+| Method and path | Behavior |
+| --- | --- |
+| `GET /api/conversations` | Lists only conversations authorized for the caller. |
+| `POST /api/conversations` | Creates or returns the application-linked conversation for an authorized participant. |
+| `GET /api/conversations/:conversationId` | Retrieves an authorized conversation. |
+| `GET /api/conversations/:conversationId/messages?limit=&beforeId=` | Retrieves paginated history. |
+| `POST /api/conversations/:conversationId/messages` | Creates a message; requires `Idempotency-Key`. |
+| `POST /api/conversations/:conversationId/read` | Creates idempotent read receipts for received messages. |
+| `GET /api/notifications?limit=&beforeId=` | Lists the authenticated user's Inbox notifications. |
+| `POST /api/notifications/:notificationId/read` | Marks an owned notification read. |
+| `POST /api/notifications/read-all` | Marks the authenticated user's notifications read. |
+| `GET /api/notifications/delivery?limit=&beforeId=` | Lists delivery state for the authenticated user's notifications. |
+
+Request bodies and query parameters use the shared Zod contracts exported by
+`lib/api-zod`. Message creation returns `201` for a new message and `200` for
+an identical idempotent replay. The conversation creation route similarly
+returns `201` when created and `200` when it already exists.
+
+### Notification generation and delivery
+
+1. `notifications` is the persisted shared Inbox, with read state kept
+   separately from delivery state.
+2. `notification_outbox` is written in the same database transaction as its
+   source event. Unique idempotency keys and source-specific unique indexes
+   prevent duplicate deliveries. Each row records pending/delivered/failed
+   state, attempt count, last attempt, delivered time, last error, and next
+   retry time.
+3. New messages enqueue a notification for the other conversation participant.
+   Application creation notifies active company members with
+   `applications.view`; successful application status transitions notify the
+   candidate through the existing centralized transition workflow. Offer
+   events use the `offer_received` notification type.
+4. The dispatcher runs at startup and every five seconds. It claims rows with
+   row-level locking, materializes each delivery into the shared Inbox
+   transactionally, and retries failures with exponential backoff capped at
+   one hour. Unique source/idempotency keys make retries safe. Delivery is
+   internal Inbox delivery only; no email or push provider is configured.
+5. Notification enqueue failure rolls back the related message or application
+   transition. Failed application transitions do not create notifications.
+
+### Verification and remaining work
+
+Focused coverage is in `artifacts/api-server/src/inbox-workflow.test.ts`,
+`artifacts/api-server/src/notification-workflow.test.ts`, and
+`artifacts/api-server/src/application-workflow.test.ts`. It covers
+application-derived authorization, candidate/recruiter ownership, message
+pagination and idempotency, concurrent duplicate requests, read-receipt
+idempotency, notification rollback and retry, status notifications, and
+failed transitions.
+
+Verified in this implementation run:
+
+```text
+pnpm --filter @workspace/api-server test       # 158 passed, 0 failed
+pnpm --filter @workspace/api-server typecheck  # passed
+pnpm --filter @workspace/api-server exec tsx --test src/saved-jobs.test.ts
+                                                # 7 passed, 0 failed
+git diff --check                               # passed
+```
+
+Migration generation succeeded, but the migration was not applied. The
+available Drizzle migration check could not connect because the configured
+environment selected AWS Data API settings with no database name. Apply
+`0010_shared_inbox_outbox.sql` through the project's configured deployment
+migration process before relying on these endpoints in an environment.
+Frontend screens remain fixture-backed pending API integration, and a bulk
+status-update messaging endpoint is not part of this implementation.
+
 The implementation exposed and corrected a backend projection/update gap:
 the route previously returned only identity, location, skills, and basic
 timestamps despite the profile table holding additional fields. Candidate
@@ -1232,9 +1334,10 @@ Interview listing/scheduling, interview question/feedback persistence,
 messaging, and event-backed activity feeds remain
 backend dependencies. Interview list, question, feedback, and decision screens
 display explicit unavailable states rather than fixture interview/application/
-candidate records or simulated decisions. Interview question/feedback
-workflows and notifications still require their own authorized endpoints and
-are not represented as persisted functionality.
+candidate records or simulated decisions. Interview question/feedback workflows still require their own authorized
+endpoints and are not represented as persisted functionality. Conversation,
+message, read-receipt, notification, and application status-notification
+functionality is described in Section 12.
 Reports display available aggregate data only; unsupported metrics are not
 fabricated.
 Unused recruiter job, candidate, application, interview, dashboard-stat, and

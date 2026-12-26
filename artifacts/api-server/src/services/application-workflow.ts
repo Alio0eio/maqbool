@@ -10,7 +10,8 @@ import {
   type ApplicationEvent,
 } from "@workspace/db";
 import type { UserRole } from "../middlewares/auth";
-import { requireCapability } from "./recruiter-authorization";
+import { requireCapability, roleCapabilities } from "./recruiter-authorization";
+import { createApplicationEventNotification } from "./notification-workflow";
 
 type ApplicationStatus = Application["status"];
 type ApplicationStage = Application["stage"];
@@ -127,7 +128,7 @@ export async function submitApplicationWithEvent(
       throw createHttpError("Application could not be created", 500);
     }
 
-    await transaction.insert(applicationEvents).values({
+    const [event] = await transaction.insert(applicationEvents).values({
       applicationId: application.id,
       type: "application_created",
       previousStatus: null,
@@ -135,7 +136,35 @@ export async function submitApplicationWithEvent(
       actorUserId: input.actorUserId,
       metadata: null,
       createdAt: now,
-    });
+    }).returning({ id: applicationEvents.id });
+
+    if (!event) {
+      throw createHttpError("Application event could not be created", 500);
+    }
+
+    const recipients = await transaction
+      .select({
+        userId: companyMembers.userId,
+        role: companyMembers.role,
+      })
+      .from(companyMembers)
+      .innerJoin(jobs, eq(jobs.companyId, companyMembers.companyId))
+      .where(and(
+        eq(jobs.id, application.jobId),
+        eq(companyMembers.status, "active"),
+      ));
+
+    for (const recipient of recipients) {
+      if (!roleCapabilities[recipient.role].includes("applications.view")) continue;
+      await createApplicationEventNotification(transaction, {
+        eventId: event.id,
+        recipientUserId: recipient.userId,
+        applicationId: application.id,
+        status: application.status,
+        eventType: "application_created",
+        createdAt: now,
+      });
+    }
 
     return application;
   });
@@ -279,9 +308,10 @@ export async function transitionApplicationInTransaction(
       throw createHttpError("Application changed before this update", 409, "APPLICATION_STALE");
     }
 
-    await transaction.insert(applicationEvents).values({
+    const eventType = input.eventType ?? (isStatusTransition ? "status_changed" : "stage_changed");
+    const eventInsert = transaction.insert(applicationEvents).values({
       applicationId: application.id,
-      type: input.eventType ?? (isStatusTransition ? "status_changed" : "stage_changed"),
+      type: eventType,
       previousStatus: isStatusTransition ? application.status : null,
       newStatus: isStatusTransition ? nextStatus : null,
       actorUserId: input.actorUserId,
@@ -292,6 +322,23 @@ export async function transitionApplicationInTransaction(
           : { previousStage: application.stage, newStage: nextStage },
       createdAt: now,
     });
+
+    if (isStatusTransition) {
+      const [event] = await eventInsert.returning({ id: applicationEvents.id });
+      if (!event) {
+        throw createHttpError("Application event could not be created", 500);
+      }
+      await createApplicationEventNotification(transaction, {
+        eventId: event.id,
+        recipientUserId: application.candidateUserId,
+        applicationId: application.id,
+        status: nextStatus,
+        eventType,
+        createdAt: now,
+      });
+    } else {
+      await eventInsert;
+    }
 
     return updatedApplication;
 }

@@ -5,7 +5,12 @@ process.env.DATABASE_URL ??= "postgresql://test:test@localhost:5432/test";
 process.env.PORT ??= "5000";
 process.env.JWT_SECRET ??= "test-secret";
 
-const { applicationEvents, applications, companyMembers } = await import("@workspace/db");
+const {
+  applicationEvents,
+  applications,
+  companyMembers,
+  notificationOutbox,
+} = await import("@workspace/db");
 const {
   isApplicationStageTransitionAllowed,
   isApplicationTransitionAllowed,
@@ -33,6 +38,7 @@ function createWorkflowDatabase(options: {
   candidateUserId?: number;
   membershipRole?: "owner" | "admin" | "recruiter" | "hiring_manager" | "billing_admin";
   eventInsertFails?: boolean;
+  notificationInsertFails?: boolean;
 } = {}) {
   let application: TestApplication | undefined = options.application === null ? undefined : {
     id: 41,
@@ -49,6 +55,8 @@ function createWorkflowDatabase(options: {
     ...options.application,
   };
   const events: Array<Record<string, unknown>> = [];
+  const deliveredNotifications: Array<Record<string, unknown>> = [];
+  let nextEventId = 100;
   let transactionTail = Promise.resolve();
 
   const database = {
@@ -62,6 +70,7 @@ function createWorkflowDatabase(options: {
 
       let stagedApplication = application ? { ...application } : undefined;
       const stagedEvents = [...events];
+      const stagedNotifications = [...deliveredNotifications];
       const transaction = {
         select: () => ({
           from: (table: unknown) => {
@@ -82,6 +91,8 @@ function createWorkflowDatabase(options: {
                 }
                 return [];
               },
+              then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
+                Promise.resolve([]).then(resolve, reject),
             };
             return builder;
           },
@@ -114,6 +125,12 @@ function createWorkflowDatabase(options: {
               throw new Error("event insert failed");
             }
             if (table === applicationEvents) stagedEvents.push(values);
+            if (table === notificationOutbox) {
+              if (options.notificationInsertFails) {
+                throw new Error("notification insert failed");
+              }
+              stagedNotifications.push(values);
+            }
             if (table === applications) {
               stagedApplication = {
                 id: 52,
@@ -130,7 +147,11 @@ function createWorkflowDatabase(options: {
               };
             }
             return {
-              returning: async () => stagedApplication ? [stagedApplication] : [],
+              onConflictDoNothing: async () => undefined,
+              returning: async () => {
+                if (table === applicationEvents) return [{ id: nextEventId++ }];
+                return stagedApplication ? [stagedApplication] : [];
+              },
             };
           },
         }),
@@ -140,6 +161,7 @@ function createWorkflowDatabase(options: {
         const result = await callback(transaction as never);
         application = stagedApplication;
         events.splice(0, events.length, ...stagedEvents);
+        deliveredNotifications.splice(0, deliveredNotifications.length, ...stagedNotifications);
         return result;
       } finally {
         release();
@@ -153,6 +175,7 @@ function createWorkflowDatabase(options: {
       return application;
     },
     events,
+    notifications: deliveredNotifications,
   };
 }
 
@@ -218,6 +241,10 @@ describe("application workflow", () => {
     assert.deepEqual(fake.events[0], firstEvent);
     assert.equal(fake.events[1].previousStatus, "reviewing");
     assert.equal(fake.events[1].newStatus, "shortlisted");
+    assert.equal(fake.notifications.length, 2);
+    assert.equal(fake.notifications[0].recipientUserId, 70);
+    assert.equal(fake.notifications[0].applicationEventId, 100);
+    assert.equal(fake.notifications[0].type, "application_update");
   });
 
   it("rejects unsupported transitions without changing status or history", async () => {
@@ -238,6 +265,7 @@ describe("application workflow", () => {
 
     assert.equal(fake.application?.status, "applied");
     assert.equal(fake.events.length, 0);
+    assert.equal(fake.notifications.length, 0);
   });
 
   it("updates valid pipeline stages and records stage history transactionally", async () => {
@@ -337,6 +365,44 @@ describe("application workflow", () => {
 
     assert.equal(fake.application?.status, "applied");
     assert.equal(fake.events.length, 0);
+  });
+
+  it("rolls back a successful transition when its notification cannot be queued", async () => {
+    const fake = createWorkflowDatabase({
+      membershipRole: "recruiter",
+      notificationInsertFails: true,
+    });
+
+    await assert.rejects(
+      transitionApplication(fake.database, {
+        applicationId: 41,
+        actorUserId: 30,
+        actorRole: "recruiter",
+        nextStatus: "reviewing",
+      }),
+      /notification insert failed/,
+    );
+
+    assert.equal(fake.application?.status, "applied");
+    assert.equal(fake.events.length, 0);
+    assert.equal(fake.notifications.length, 0);
+  });
+
+  it("uses the offer notification type for a successfully sent offer", async () => {
+    const fake = createWorkflowDatabase({ membershipRole: "recruiter" });
+
+    const updated = await transitionApplication(fake.database, {
+      applicationId: 41,
+      actorUserId: 30,
+      actorRole: "recruiter",
+      offerTransition: true,
+      eventType: "offer_sent",
+      nextStatus: "offered",
+    });
+
+    assert.equal(updated.status, "offered");
+    assert.equal(fake.notifications.length, 1);
+    assert.equal(fake.notifications[0].type, "offer_received");
   });
 
   it("allows candidates to withdraw only their own active application", async () => {
