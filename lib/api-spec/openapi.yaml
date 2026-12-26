@@ -1034,6 +1034,31 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Conversation"
+        "200":
+          description: The application already has a conversation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Conversation"
+
+  /conversations/{conversationId}:
+    get:
+      operationId: getConversation
+      tags: [messages]
+      summary: Get a conversation the current user may access
+      parameters:
+        - name: conversationId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Conversation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Conversation"
 
   /conversations/{conversationId}/messages:
     get:
@@ -1044,6 +1069,18 @@ paths:
         - name: conversationId
           in: path
           required: true
+          schema:
+            type: integer
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: beforeId
+          in: query
+          description: Return messages with IDs before this message ID.
           schema:
             type: integer
       responses:
@@ -1065,6 +1102,13 @@ paths:
           required: true
           schema:
             type: integer
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
       requestBody:
         required: true
         content:
@@ -1078,13 +1122,81 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Message"
+        "200":
+          description: Existing message returned for an idempotent retry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+
+  /conversations/{conversationId}/read:
+    post:
+      operationId: markConversationRead
+      tags: [messages]
+      summary: Mark received messages in a conversation as read
+      parameters:
+        - name: conversationId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Number of new read receipts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [createdReceipts]
+                properties:
+                createdReceipts: { type: integer }
 
   # ── Notifications ─────────────────────────────────────────────────────────
+  /notifications/delivery:
+    get:
+      operationId: listNotificationDeliveries
+      tags: [notifications]
+      summary: List current-user notification delivery states
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: beforeId
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Delivery states for generated notifications
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/NotificationDelivery"
+
   /notifications:
     get:
       operationId: listNotifications
       tags: [notifications]
       summary: List notifications for current user
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: beforeId
+          in: query
+          description: Return notifications with IDs before this notification ID.
+          schema:
+            type: integer
       responses:
         "200":
           description: Notifications
@@ -1881,9 +1993,10 @@ components:
     # ── Messages ─────────────────────────
     Conversation:
       type: object
-      required: [id, participants, createdAt]
+      required: [id, applicationId, participants, createdAt]
       properties:
         id:              { type: integer }
+        applicationId:   { type: integer }
         participants:    { type: array, items: { $ref: "#/components/schemas/User" } }
         lastMessage:     { $ref: "#/components/schemas/Message" }
         unreadCount:     { type: integer }
@@ -1907,6 +2020,7 @@ components:
         sender:         { $ref: "#/components/schemas/User" }
         content:        { type: string }
         read:           { type: boolean }
+        readAt:         { type: ["string", "null"] }
         createdAt:      { type: string }
 
     MessageInput:
@@ -1928,6 +2042,30 @@ components:
         read:      { type: boolean }
         actionUrl: { type: ["string", "null"] }
         createdAt: { type: string }
+        deliveryStatus: { type: string, enum: [pending, delivered, failed] }
+        deliveryAttemptCount: { type: integer }
+        deliveryLastAttemptAt: { type: ["string", "null"] }
+        deliveryDeliveredAt: { type: ["string", "null"] }
+        deliveryLastError: { type: ["string", "null"] }
+        deliveryNextAttemptAt: { type: string }
+
+    NotificationDelivery:
+      type: object
+      required: [id, userId, type, deliveryStatus, deliveryAttemptCount, nextAttemptAt, createdAt]
+      properties:
+        id:                       { type: integer }
+        notificationId:           { type: ["integer", "null"] }
+        userId:                   { type: integer }
+        type:                     { type: string, enum: [application_update, interview_invite, offer_received, message, system] }
+        sourceMessageId:           { type: ["integer", "null"] }
+        sourceApplicationEventId:  { type: ["integer", "null"] }
+        deliveryStatus:            { type: string, enum: [pending, delivered, failed] }
+        deliveryAttemptCount:      { type: integer }
+        lastAttemptAt:             { type: ["string", "null"] }
+        deliveredAt:               { type: ["string", "null"] }
+        lastError:                 { type: ["string", "null"] }
+        nextAttemptAt:             { type: string }
+        createdAt:                 { type: string }
 
     # ── Company ──────────────────────────
     Company:

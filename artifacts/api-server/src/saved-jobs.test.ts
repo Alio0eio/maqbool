@@ -213,8 +213,9 @@ describe("job application submission", () => {
       select: () => ({
         from: (table: unknown) => {
           const builder = {
-            where: () => ({
-              limit: async () => {
+            innerJoin: () => builder,
+            where: () => builder,
+            limit: async () => {
                 if (table === candidateProfiles) return [candidate];
                 if (table === jobs) return [publishedJob];
                 if (table === applications) {
@@ -223,8 +224,11 @@ describe("job application submission", () => {
                   );
                 }
                 return [];
-              },
-            }),
+            },
+            then: (
+              resolve: (value: unknown) => unknown,
+              reject: (reason: unknown) => unknown,
+            ) => Promise.resolve([]).then(resolve, reject),
           };
           return builder;
         },
@@ -248,7 +252,9 @@ describe("job application submission", () => {
         }) => {
           if (table === applicationEvents) {
             eventRows.push(value);
-            return Promise.resolve([]);
+            return {
+              returning: async () => [{ id: eventRows.length }],
+            };
           }
           return {
             returning: async () => {

@@ -8,7 +8,13 @@ process.env.DATABASE_URL ??= "postgresql://test:test@localhost:5432/test";
 process.env.PORT ??= "5000";
 process.env.JWT_SECRET ??= "test-secret";
 
-const { applicationEvents, applications, companyMembers, jobs } = await import("@workspace/db");
+const {
+  applicationEvents,
+  applications,
+  companyMembers,
+  jobs,
+  notificationOutbox,
+} = await import("@workspace/db");
 const { createRecruiterApplicationsRouter } = await import("./routes/recruiter-applications");
 const { errorHandler } = await import("./middlewares/error");
 const { generateAccessToken } = await import("./lib/auth");
@@ -255,8 +261,16 @@ function createFakeDatabase(authorized: boolean) {
         }),
         insert: (table: unknown) => ({
           values: (value: Record<string, unknown>) => {
-            if (table === applicationEvents) mutationEvents.push(value);
-            return {};
+            if (table === applicationEvents) {
+              mutationEvents.push(value);
+              return {
+                returning: async () => [{ id: mutationEvents.length }],
+              };
+            }
+            if (table === notificationOutbox) {
+              return { onConflictDoNothing: async () => undefined };
+            }
+            throw new Error("Unexpected insert target");
           },
         }),
       };

@@ -5,7 +5,13 @@ process.env.DATABASE_URL ??= "postgresql://test:test@localhost:5432/test";
 process.env.PORT ??= "5000";
 process.env.JWT_SECRET ??= "test-secret";
 
-const { applicationEvents, applications, companyMembers, offers } =
+const {
+  applicationEvents,
+  applications,
+  companyMembers,
+  notificationOutbox,
+  offers,
+} =
   await import("@workspace/db");
 const {
   createDraftOffer,
@@ -211,7 +217,12 @@ function createOfferDatabase(
             if (options.eventInsertFails)
               throw new Error("event insert failed");
             current.events.push(values);
-            return {};
+            return {
+              returning: async () => [{ id: current.events.length }],
+            };
+          }
+          if (table === notificationOutbox) {
+            return { onConflictDoNothing: async () => undefined };
           }
           if (table === offers) {
             if (
