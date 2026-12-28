@@ -16,6 +16,7 @@ import {
   Search,
 } from "lucide-react";
 import { useRecruiterContext, useRecruiterJobSearch } from "@/lib/recruiter-api";
+import { useNotifications } from "@/lib/workflow-api";
 import { AppShell, type AppNavGroup } from "./app-shell";
 
 const NAV_GROUPS: AppNavGroup[] = [
@@ -137,7 +138,8 @@ function RecruiterSearch() {
 
 export function RecruiterShell({ children }: { children: React.ReactNode }) {
   const context = useRecruiterContext();
-  const unreadNotifications = 0;
+  const notificationsQuery = useNotifications(context.data?.user.id);
+  const unreadNotifications = notificationsQuery.data?.filter((notification) => !notification.read).length ?? 0;
 
   if (context.isLoading) {
     return <div className="min-h-screen flex items-center justify-center text-sm text-muted-foreground">Loading workspace…</div>;

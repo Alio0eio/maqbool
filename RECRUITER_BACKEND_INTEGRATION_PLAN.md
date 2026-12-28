@@ -9,8 +9,9 @@ candidate records, pipeline actions, interviews, offers, messaging,
 notifications, activity, analytics, company/team settings, and billing.
 
 Several recruiter areas still require backend work, especially interviews,
-activity, and billing; recruiter/candidate UI integration for messaging and
-notifications also remains pending. Recruiter context/company/team,
+activity, and billing; custom bulk status-update messaging also remains
+pending. Recruiter/candidate UI integration for offers, the shared Inbox,
+application status updates, and notifications is now implemented. Recruiter context/company/team,
 job management, candidate/application review, pipeline, and dashboard count
 flows now use authenticated company-scoped APIs. The root API
 mounts health, auth, candidate, public-jobs, company-registration, and
@@ -22,7 +23,7 @@ In particular, existing
 (`artifacts\api-server\src\routes\jobs.ts:45–152`), not a recruiter job
 management API.
 
-### Implementation assessment (2026-12-14)
+### Implementation assessment (2026-12-28)
 
 - **Phase 0 — Complete.** Phase 0 contracts, recruiter tenancy decisions,
   the feature flag, Zod schemas, and contract tests are implemented.
@@ -53,26 +54,30 @@ management API.
   comparison, single status/stage changes, bulk mutations, and dashboard
   aggregates are implemented behind `RECRUITER_LIVE_ENABLED`. Candidate,
   job, application, pipeline, comparison, and bulk-selection pages consume
-  real API data where supported. The offer-list page remains fixture-backed
-  pending integration. Application status and
-  stage transitions use the shared transactional workflow and write audit
+  real API data where supported. The offer-list page and application detail
+  now use offer APIs; recruiter application details display persisted status
+  history and support valid individual status transitions. Application status
+  and stage transitions use the shared transactional workflow and write audit
   events. Candidate visibility remains derived only from applications to
   company-owned jobs. Screening responses and interview results are not
   persisted by the current schema, so detail responses do not invent them.
-  Event-timeline UI and broader two-tenant UI/E2E verification remain.
+  The recruiter event timeline is integrated; broader two-tenant UI/E2E
+  verification remains.
 - **Phase 4 — Not implemented.** Interview question, feedback, decision,
   reminder, and delivery-persistence models/routes are not implemented. The
   interview list, question, feedback, and decision screens now state this
   dependency instead of displaying fixture records or simulating decisions.
-- **Phase 5 — Offer and communication backends implemented; UI integration
-  remains pending.** Offers are persisted, company/application-authorized, and
+- **Phase 5 — Backend and supported frontend integration implemented;
+  outstanding bulk-message dependency remains.** Offers are persisted, company/application-authorized, and
   coupled transactionally to the centralized application transition service.
   Candidate-owned offer listing, detail, acceptance, and decline are
   implemented. Conversations/messages, read receipts, user-scoped Inbox
   notifications, and a retrying notification outbox are persisted. Successful
   application status transitions generate candidate notifications through
-  the centralized transition service. Recruiter/candidate pages still use
-  fixtures; bulk status-update messaging has not been added.
+  the centralized transition service. Recruiter and candidate offer screens,
+  the shared Inbox, application status/history controls, notification feeds,
+  and unread navigation badges now use the authenticated API client. A
+  dedicated bulk status-update message endpoint has not been added.
 - **Phase 6 — Partially implemented.** Dashboard job/application/candidate,
   pending-review, open-offer, and pipeline counts use a company-authorized
   aggregate endpoint. Reports reuse available aggregates; activity feeds and
@@ -80,9 +85,9 @@ management API.
 - **Phase 7 — Not implemented.** Billing remains a local mock/unavailable
   workflow; no provider integration or webhook synchronization exists.
 - **Phase 8 — Partially started.** Fixture-backed candidate/job/application
-  record flows were removed where supported APIs exist, and unsupported
-  interview/offer actions are visibly unavailable. Full recruiter fixture
-  retirement, tenant-isolation E2E, cutover, and operational rollout remain.
+  record flows were removed where supported APIs exist. Remaining unsupported
+  interview and billing actions are gated. Full recruiter fixture retirement,
+  tenant-isolation E2E, cutover, and operational rollout remain.
 
 Verified on 2026-12-09: the API server suite passed 101 tests, including job
 versioning, stale updates, publication validation, status transitions,
@@ -141,10 +146,11 @@ treated as opaque server resource IDs and verified by the API.
 | `/recruiter/interviews/:id/decision` — `pages\recruiter\interview-decision.tsx` | Fixture interview/questions; local hire/reject/reason state, then navigates to decision or interviews. | Persist a decision against the interview/application, enforce transition rules, and record actor/reason/time. |
 | `/recruiter/decision/:id` — `pages\recruiter\final-decision.tsx` | Always selects first fixture candidate/application; offer/reject choice and confirmation live locally. | Load the identified application and persist offer/rejection outcome; require explicit candidate, job, and application linkage. |
 | `/recruiter/completion-monitoring` — `pages\recruiter\completion-monitoring.tsx` | `INITIAL_COMPLETION_DATA`; reminders only announce local success; “extend” changes an in-memory deadline. | Query outstanding invitations; send a real reminder and persist deadline changes with audit data. |
-| `/recruiter/status-updates` — `pages\recruiter\status-updates.tsx` | `MOCK_CANDIDATES`, local selection, hard-coded templates, editable message, and sent state; rejection uses `ConfirmAction`. | Status notifications now follow successful application transitions through the central workflow. Bulk communication over authorized applications, validated templates, and UI integration remain pending. |
-| `/recruiter/offers` — `pages\recruiter\offers.tsx` | Local application array and offer-detail map; Create Offer dialog; local accept/decline/withdraw states. Dialog uses application selection and form values; withdraw uses `ConfirmAction`. | Persist offer terms and expiration, deliver offer to candidate, accept/decline state, withdraw/revoke rules, and audit history. |
-| `/recruiter/messages` — `pages\recruiter\messages.tsx` plus shared `components\shared\inbox.tsx` | `getConversationsFor(user?.id)` from fixture conversations; local search/open thread/read count/draft/send; send appends a local message. | Backend now provides application-scoped conversations, paginated messages, read receipts, and idempotent delivery. Frontend API integration remains pending. |
-| `/recruiter/notifications` — `pages\recruiter\notifications.tsx` | `RECRUITER_NOTIFICATIONS`; local read/unread state. | Backend now provides user-scoped notifications, delivery-state listing, mark-one/read-all, and delivery retries. Frontend API integration remains pending. |
+| `/recruiter/status-updates` — `pages\recruiter\status-updates.tsx` | Live, tenant-scoped application list; selected applications use `PATCH /api/recruiter/applications/bulk/status` with only backend-allowed transitions. Successful mutations refresh recruiter queries; the server sends candidate status notifications. | Custom bulk status-update messages remain unavailable until a dedicated authorized backend endpoint exists; the UI calls no assumed endpoint. |
+| `/recruiter/offers` and `/recruiter/applications/:id` — `pages\recruiter\offers.tsx`, `pages\recruiter\application-detail.tsx` | Application-scoped offer history from `GET /api/recruiter/applications/:id/offers`; create/edit/send/withdraw operations use verified recruiter offer routes. | No generic recruiter-wide offers list API exists; the screen retrieves offer history for the current paginated authorized application list. |
+| `/candidate/applications/:id` — `pages\candidate\application-detail.tsx` | Candidate-owned sent offers are fetched with `GET /api/candidates/offers`; accept/decline operations refresh candidate offer and application state. | Candidate application event-history API is not implemented; current status and offer lifecycle are shown, while full chronological event history is recruiter-only. |
+| `/recruiter/messages` and `/candidate/messages` — shared `components\shared\inbox.tsx` | Shared Inbox uses `/api/conversations`, per-thread message history, idempotent sends, and `/read` receipts. Query invalidation refreshes thread previews/unread counts; message notification links reopen the relevant conversation. | Backend currently returns at most 50 conversations and supports paged message history; the UI requests the latest 100 messages per selected thread. |
+| `/recruiter/notifications` and `/candidate/notifications` — shared `components\shared\notification-feed.tsx` | User-scoped `GET /api/notifications` with cursor pagination, `POST /read`, and `/read-all`; role shell badges use the same notification cache. Clicks mark read and route to role-specific message/application pages. | Delivery status is not surfaced in the notification feed; the existing delivery listing remains available for operational tooling. |
 | `/recruiter/activity` — `pages\recruiter\activity.tsx` | `MOCK_ACTIVITY` and local category filter. | Paginated immutable audit/activity feed derived from persisted actions and scoped to company visibility. |
 | `/recruiter/reports` — `pages\recruiter\reports.tsx` | `MOCK_STATS`, `MOCK_JOBS`, and `MOCK_CANDIDATES`; trends and funnel are calculated from fixtures. | Server-calculated, company-scoped metrics with documented definitions and time range; export only after access and privacy rules are defined. |
 | `/recruiter/settings/company` — `pages\recruiter\settings\company.tsx` | Local company form/benefits and save indicator; initial values are hard-coded. | Read/update persisted `companies` profile under company-admin permission; version-safe updates and logo storage workflow. |
@@ -154,7 +160,7 @@ treated as opaque server resource IDs and verified by the API.
 ### Shared recruiter navigation and UI components
 
 - `components\layout\recruiter-shell.tsx:18–135` contains the primary/Workspace
-  navigation, static “Stratos Financial” label, fixture unread count, and
+  navigation, active workspace label, API-backed unread count, and
   `RecruiterSearch` over mock jobs/candidates (local query/open state). Its
   links include dashboard, jobs, candidates, pipeline, interviews, offers,
   messages, reports, company, enterprise, and billing.
@@ -167,10 +173,9 @@ treated as opaque server resource IDs and verified by the API.
   and fixture job/candidate results; `components\shared\confirm-action.tsx`
   is the destructive-action confirmation primitive. Keep confirmations but
   connect confirmation to a pending/error-aware mutation.
-- `components\shared\inbox.tsx` implements the shared two-pane inbox and owns
-  local conversation/thread/search/read/draft state. Refactor its data access
-  behind role-aware API hooks rather than duplicating a second recruiter-only
-  messaging UI.
+- `components\shared\inbox.tsx` implements the shared two-pane inbox for both
+  roles; conversation, message, read-receipt, and unread state come from the
+  shared authenticated APIs and React Query cache.
 - Existing design components (dialogs, tabs, selects, cards, tables, toasts,
   skeletons, empty states) can remain presentation components. Domain and
   persistence state must move out of them.
@@ -186,13 +191,13 @@ mapping; this table specifies the service ownership and cross-screen reuse:
 | UI/service responsibility | Proposed API/domain source |
 | --- | --- |
 | Recruiter shell company identity, current workspace, global search | `GET /api/recruiter/context`; `GET /api/recruiter/search?q=...&types=jobs,candidates,interviews`; return only resources visible to the active company. |
-| Dashboard, reports, activity, notifications | `GET /api/recruiter/dashboard`; `GET /api/recruiter/reports?...`; `GET /api/recruiter/activity?...`; `GET /api/recruiter/notifications?...`; `PATCH /api/recruiter/notifications/:id`; `POST /api/recruiter/notifications/read-all`. |
+| Dashboard, reports, activity, notifications | `GET /api/recruiter/dashboard`; `GET /api/recruiter/reports?...`; `GET /api/recruiter/activity?...`; shared `GET /api/notifications?limit=&beforeId=`; `POST /api/notifications/:notificationId/read`; `POST /api/notifications/read-all`. |
 | Company settings/team | `GET/PATCH /api/recruiter/company`; `GET /api/recruiter/team`; `POST /api/recruiter/invitations`; `POST /api/recruiter/invitations/:token/accept`; `PATCH /api/recruiter/team/:memberId`; `DELETE /api/recruiter/team/:memberId`. |
 | Jobs and wizard | Implemented: `GET/POST /api/recruiter/jobs`; `GET/PUT /api/recruiter/jobs/:jobId` with `expectedVersion`; `POST /api/recruiter/jobs/:jobId/{publish,unpublish,close,reopen}`. Screening questions use the existing `GET/POST/PUT/DELETE /api/jobs/:jobId/screening-questions` resource paths, with the question ID on delete. Frontend draft autosave remains outstanding. |
 | Applicants, candidate list/profile, comparison, pipeline | `GET /api/recruiter/jobs/:jobId/applications`; `GET /api/recruiter/applications/:applicationId`; `PATCH /api/recruiter/applications/:applicationId`; `POST /api/recruiter/applications/bulk`; `GET /api/recruiter/candidates` (application-derived company directory); `GET /api/recruiter/candidates/:candidateId` (authorized only through this company's applications); `GET /api/recruiter/jobs/:jobId/comparison?applicationIds=...`; `GET /api/recruiter/pipeline?...`. |
 | Interviews and completion monitoring | `GET/POST /api/recruiter/interviews`; `GET/PATCH /api/recruiter/interviews/:interviewId`; `POST /api/recruiter/interviews/:interviewId/invitations`; `GET/PUT /api/recruiter/interviews/:interviewId/questions`; `GET/POST /api/recruiter/interviews/:interviewId/feedback`; `POST /api/recruiter/interviews/:interviewId/decision`; `POST /api/recruiter/interviews/:interviewId/reminders`; invitation deadline updates via a scoped `PATCH`. |
-| Offers/final decisions | Backend implemented: `POST/GET /api/recruiter/applications/:applicationId/offers`; `GET/PATCH /api/recruiter/offers/:offerId`; `POST /api/recruiter/offers/:offerId/{send,withdraw}`; candidate `GET /api/candidates/offers`, `GET /api/candidates/offers/:offerId`, and `POST /api/candidates/offers/:offerId/{accept,decline}`. Candidate offer access derives only from authenticated application ownership. UI integration remains pending. |
-| Messages/status updates | Shared authenticated APIs: `GET/POST /api/conversations`; `GET /api/conversations/:conversationId`; `GET/POST /api/conversations/:conversationId/messages`; `POST /api/conversations/:conversationId/read`; `GET /api/notifications` and `/api/notifications/delivery`; `POST /api/notifications/:notificationId/read` and `/api/notifications/read-all`. Successful application status changes notify the candidate through the existing centralized status workflow. A separate `/api/recruiter/status-updates` bulk-send endpoint is not implemented. |
+| Offers/final decisions | Integrated routes: `POST/GET /api/recruiter/applications/:applicationId/offers`; `GET/PATCH /api/recruiter/offers/:offerId`; `POST /api/recruiter/offers/:offerId/{send,withdraw}`; candidate `GET /api/candidates/offers`, `GET /api/candidates/offers/:offerId`, and `POST /api/candidates/offers/:offerId/{accept,decline}`. Candidate offer access derives only from authenticated application ownership. |
+| Messages/status updates | Integrated shared APIs: `GET /api/conversations`; `GET /api/conversations/:conversationId/messages`; `POST /api/conversations/:conversationId/messages` with `Idempotency-Key`; `POST /api/conversations/:conversationId/read`; `GET /api/notifications`; `POST /api/notifications/:notificationId/read` and `/api/notifications/read-all`; application detail `GET` (including events); `PATCH /api/recruiter/applications/:applicationId/status`; and `PATCH /api/recruiter/applications/bulk/status`. Successful status changes notify the candidate through the central workflow. No bulk status-update message endpoint is implemented or called. |
 | Billing | `GET /api/recruiter/billing`; provider session creation and cancel/change-plan operations under `/api/recruiter/billing/...`; signed provider webhook on a separately protected webhook route. Keep payment instrument data at the provider. |
 
 Prefer flat, resource-oriented operations and explicit action endpoints for
@@ -788,7 +793,7 @@ and completion deadline survive reload and have audit records.
 
 ### Phase 5 — Offers and candidate communications
 
-**Status: Offer and communication backends implemented; frontend integration remains pending.**
+**Status: Offer, Inbox, notification, and supported status-update integrations implemented; custom bulk status messaging remains pending.**
 
 1. [x] Add offers and candidate response workflow. Draft → sent → accepted,
    declined, withdrawn, or expired transitions are persisted; sent offers are
@@ -816,13 +821,21 @@ and completion deadline survive reload and have audit records.
    are database-enforced. Status notifications share the existing application
    transition transaction; a database outbox records and retries notification
    delivery to the Inbox.
-5. Connect offer, message, status-update, and notification screens to these
-   APIs. A distinct bulk status-update message endpoint is still pending.
+5. [x] Connect recruiter/candidate offer workflows, the shared Inbox,
+   individual and supported bulk application status transitions, recruiter
+   status history, notification feeds, read actions, navigation, and unread
+   counts to the authenticated APIs. The client uses role-specific operations
+   and invalidates related React Query caches after mutations.
+6. [ ] Add a distinct authorized bulk status-update message endpoint. Do not
+   implement this through an assumed route; the status page states that this
+   custom-message integration is pending and uses the existing bulk status API
+   only.
 
 **Exit:** offer, conversation, messaging, read-receipt, status-notification,
-and Inbox delivery persistence are implemented. Full phase exit still requires
-recruiter/candidate UI integration and a separate authorized bulk status-update
-messaging workflow.
+and Inbox delivery persistence are implemented and the supported frontend
+flows are now connected. Full phase exit still requires a separate authorized
+bulk status-update messaging workflow and verification against a migrated,
+running database.
 
 ### Phase 6 — Activity, dashboard, and reports
 
@@ -856,10 +869,10 @@ reflects authoritative subscription status.
 
 ### Phase 8 — Cutover and fixture retirement
 
-**Status: Partially started; fixture-backed record flows were removed where
-live APIs exist. Offer backend endpoints now exist, but recruiter offer UI is
-still fixture-backed pending integration; interview and communication actions
-also remain unwired. Full fixture retirement and tenant-isolation E2E remain.**
+**Status: Partially started; supported offer, message, notification, and
+application-status screens now use backend APIs. Other unsupported recruiter
+flows remain gated or fixture-backed. Full fixture retirement and
+tenant-isolation E2E remain.**
 
 1. Run migration/backfill checks, tenant isolation suite, full recruiter
    E2E, performance checks, and operational review.

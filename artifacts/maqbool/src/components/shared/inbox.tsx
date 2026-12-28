@@ -1,12 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ArrowLeft, MessageSquare, Search, Send } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Avatar, AvatarFallback, AvatarImage } from "@workspace/design-system/avatar";
 import { Button } from "@workspace/design-system/button";
 import { Textarea } from "@workspace/design-system/textarea";
 import { cn } from "@workspace/design-system/utils";
 import { useAuth } from "@/lib/auth";
-import { getConversationsFor, otherParticipant, type MockConversation } from "@/lib/mock-data";
+import {
+  conversationMessagesQueryKey,
+  conversationsQueryKey,
+  getConversationMessages,
+  getConversations,
+  markConversationRead,
+  sendConversationMessage,
+  type InboxConversation,
+} from "@/lib/workflow-api";
 import { PageHeader } from "./page-header";
 import { EmptyState } from "./empty-state";
 
@@ -28,62 +37,112 @@ interface InboxProps {
   emptyDescription: string;
 }
 
+function otherParticipant(conversation: InboxConversation, userId: number | undefined) {
+  return conversation.participants.find((participant) => participant.id !== userId)
+    ?? conversation.participants[0];
+}
+
 /** Two-pane inbox shared by recruiters and candidates: conversation list on
  *  the left, the open thread on the right (a full-screen thread on mobile). */
 export function Inbox({ description, emptyDescription }: InboxProps) {
   const { user } = useAuth();
-  const [conversations, setConversations] = useState<MockConversation[]>(() => getConversationsFor(user?.id));
-  const [openId, setOpenId] = useState<number | null>(() => conversations[0]?.id ?? null);
+  const queryClient = useQueryClient();
+  const conversationsQuery = useQuery({
+    queryKey: conversationsQueryKey(user?.id ?? 0),
+    queryFn: ({ signal }) => getConversations(signal),
+    enabled: user?.id !== undefined,
+  });
+  const conversations = conversationsQuery.data ?? [];
+  const [openId, setOpenId] = useState<number | null>(null);
   const [mobileThread, setMobileThread] = useState(false);
   const [query, setQuery] = useState("");
   const [draft, setDraft] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
+  const pendingMessage = useRef<{ conversationId: number; content: string; key: string } | null>(null);
+  const open = conversations.find((conversation) => conversation.id === openId) ?? null;
+  const messagesQuery = useQuery({
+    queryKey: conversationMessagesQueryKey(user?.id ?? 0, openId ?? 0),
+    queryFn: ({ signal }) => getConversationMessages(openId!, signal),
+    enabled: user?.id !== undefined && openId !== null,
+  });
+  const readMutation = useMutation({
+    mutationFn: markConversationRead,
+    onSuccess: async (_result, conversationId) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: conversationsQueryKey(user?.id ?? 0) }),
+        queryClient.invalidateQueries({
+          queryKey: conversationMessagesQueryKey(user?.id ?? 0, conversationId),
+        }),
+      ]);
+    },
+  });
+  const sendMutation = useMutation({
+    mutationFn: ({ conversationId, content, key }: { conversationId: number; content: string; key: string }) =>
+      sendConversationMessage(conversationId, content, key),
+    onSuccess: async (_message, { conversationId, content }) => {
+      if (pendingMessage.current?.conversationId === conversationId
+        && pendingMessage.current.content === content) {
+        pendingMessage.current = null;
+      }
+      if (draft.trim() === content) setDraft("");
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: conversationMessagesQueryKey(user?.id ?? 0, conversationId),
+        }),
+        queryClient.invalidateQueries({ queryKey: conversationsQueryKey(user?.id ?? 0) }),
+      ]);
+    },
+  });
 
-  const open = conversations.find((c) => c.id === openId) ?? null;
   const unread = conversations.reduce((n, c) => n + (c.unreadCount ?? 0), 0);
+  const messages = messagesQuery.data ?? [];
+
+  useEffect(() => {
+    if (!conversations.length || openId !== null) return;
+    const requestedId = Number(new URLSearchParams(window.location.search).get("conversationId"));
+    const requestedConversation = conversations.find((conversation) => conversation.id === requestedId);
+    if (requestedConversation) {
+      setOpenId(requestedConversation.id);
+      setMobileThread(true);
+    } else {
+      setOpenId(conversations[0].id);
+    }
+  }, [conversations, openId]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return conversations;
     return conversations.filter(
       (c) =>
-        otherParticipant(c, user?.id).name.toLowerCase().includes(q) ||
+        otherParticipant(c, user?.id)?.name.toLowerCase().includes(q) ||
         c.lastMessage?.content.toLowerCase().includes(q),
     );
   }, [conversations, query, user?.id]);
 
-  // On desktop the default thread is already on screen, so it counts as read.
   useEffect(() => {
-    if (openId === null || !window.matchMedia("(min-width: 1024px)").matches) return;
-    setConversations((prev) => prev.map((c) => (c.id === openId && c.unreadCount ? { ...c, unreadCount: 0 } : c)));
-  }, [openId]);
+    if (openId !== null && open?.unreadCount) readMutation.mutate(openId);
+  }, [openId, open?.unreadCount]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [openId, open?.messages.length]);
+  }, [openId, messages.length]);
 
   function select(id: number) {
     setOpenId(id);
     setMobileThread(true);
-    // Opening a thread reads it.
-    setConversations((prev) => prev.map((c) => (c.id === id ? { ...c, unreadCount: 0 } : c)));
   }
 
   function send() {
-    if (!open || !draft.trim() || !user) return;
-    const message = {
-      id: Date.now(),
-      conversationId: open.id,
-      senderId: user.id,
-      sender: user,
-      content: draft.trim(),
-      read: true,
-      createdAt: new Date().toISOString(),
-    };
-    setConversations((prev) =>
-      prev.map((c) => (c.id === open.id ? { ...c, messages: [...c.messages, message], lastMessage: message } : c)),
-    );
-    setDraft("");
+    if (!open || !draft.trim() || sendMutation.isPending) return;
+    const content = draft.trim();
+    if (pendingMessage.current?.conversationId !== open.id || pendingMessage.current.content !== content) {
+      pendingMessage.current = {
+        conversationId: open.id,
+        content,
+        key: globalThis.crypto.randomUUID(),
+      };
+    }
+    sendMutation.mutate({ ...pendingMessage.current });
   }
 
   const other = open ? otherParticipant(open, user?.id) : null;
@@ -96,7 +155,16 @@ export function Inbox({ description, emptyDescription }: InboxProps) {
         description={description}
       />
 
-      {conversations.length === 0 ? (
+      {conversationsQuery.isPending ? (
+        <p role="status" className="py-12 text-center text-sm text-muted-foreground">Loading conversations…</p>
+      ) : conversationsQuery.isError ? (
+        <div className="py-12 text-center space-y-3">
+          <p role="alert" className="text-sm text-destructive">
+            We couldn’t load conversations. {conversationsQuery.error instanceof Error ? conversationsQuery.error.message : "Please try again."}
+          </p>
+          <Button variant="outline" onClick={() => void conversationsQuery.refetch()}>Retry</Button>
+        </div>
+      ) : conversations.length === 0 ? (
         <EmptyState icon={MessageSquare} title="No conversations yet" description={emptyDescription} />
       ) : (
         <div className="grid lg:grid-cols-[340px_1fr] rounded-3xl border border-border/70 bg-white/80 backdrop-blur-sm shadow-[0_8px_30px_-12px_hsl(var(--primary)/0.2)] overflow-hidden h-[calc(100vh-18rem)] min-h-[460px]">
@@ -118,6 +186,7 @@ export function Inbox({ description, emptyDescription }: InboxProps) {
               {visible.length === 0 && <li className="px-3 py-6 text-center text-[13px] text-muted-foreground">No matches</li>}
               {visible.map((c) => {
                 const o = otherParticipant(c, user?.id);
+                if (!o) return null;
                 const active = c.id === openId;
                 return (
                   <li key={c.id}>
@@ -131,7 +200,7 @@ export function Inbox({ description, emptyDescription }: InboxProps) {
                       )}
                     >
                       <Avatar className="w-10 h-10 shrink-0">
-                        <AvatarImage src={(o as { avatarUrl?: string | null }).avatarUrl ?? undefined} alt="" />
+                        <AvatarImage src={o.avatarUrl ?? undefined} alt="" />
                         <AvatarFallback className="bg-gradient-to-br from-primary to-secondary text-primary-foreground text-[13px] font-semibold">
                           {initials(o.name)}
                         </AvatarFallback>
@@ -146,7 +215,7 @@ export function Inbox({ description, emptyDescription }: InboxProps) {
                           </span>
                         </div>
                         <p className={cn("truncate text-[13px] mt-0.5", c.unreadCount ? "text-foreground/80" : "text-muted-foreground")}>
-                          {c.lastMessage?.content}
+                          {c.lastMessage?.content ?? "No messages yet"}
                         </p>
                         {c.relatedJobTitle && (
                           <p className="truncate text-[11.5px] text-muted-foreground/80 mt-0.5">Re: {c.relatedJobTitle}</p>
@@ -185,7 +254,14 @@ export function Inbox({ description, emptyDescription }: InboxProps) {
 
                 <div className="flex-1 min-h-0 overflow-y-auto px-5 py-5 space-y-2.5 bg-gradient-to-b from-surface-subtle/40 to-transparent">
                   <AnimatePresence initial={false}>
-                    {open.messages.map((m) => {
+                    {messagesQuery.isPending ? (
+                      <p role="status" className="py-8 text-center text-sm text-muted-foreground">Loading messages…</p>
+                    ) : messagesQuery.isError ? (
+                      <div className="py-8 text-center">
+                        <p role="alert" className="text-sm text-destructive">We couldn’t load messages.</p>
+                        <Button variant="outline" className="mt-2" onClick={() => void messagesQuery.refetch()}>Retry</Button>
+                      </div>
+                    ) : messages.map((m) => {
                       const mine = m.senderId === user?.id;
                       return (
                         <motion.div
@@ -206,12 +282,32 @@ export function Inbox({ description, emptyDescription }: InboxProps) {
                             >
                               {m.content}
                             </div>
-                            <p className="mt-1 px-1 text-[11px] text-muted-foreground tabular-nums">{shortTime(m.createdAt)}</p>
+                            <p className="mt-1 px-1 text-[11px] text-muted-foreground tabular-nums">
+                              {shortTime(m.createdAt)}{mine && m.read ? " · Seen" : ""}
+                            </p>
                           </div>
                         </motion.div>
                       );
                     })}
                   </AnimatePresence>
+                  {sendMutation.isError && (
+                    <p role="alert" className="text-sm text-destructive">
+                      Message wasn’t sent. {sendMutation.error instanceof Error ? sendMutation.error.message : "Please try again."}
+                    </p>
+                  )}
+                  {readMutation.isError && (
+                    <p role="alert" className="text-sm text-destructive">
+                      Unable to mark this conversation as read.{" "}
+                      <button
+                        type="button"
+                        className="font-medium underline"
+                        onClick={() => openId !== null && readMutation.mutate(openId)}
+                        disabled={readMutation.isPending}
+                      >
+                        Retry
+                      </button>
+                    </p>
+                  )}
                   <div ref={endRef} />
                 </div>
 
@@ -231,7 +327,7 @@ export function Inbox({ description, emptyDescription }: InboxProps) {
                         }
                       }}
                     />
-                    <Button onClick={send} disabled={!draft.trim()} size="icon" className="rounded-full shrink-0" aria-label="Send reply">
+                    <Button onClick={send} disabled={!draft.trim() || sendMutation.isPending || messagesQuery.isError} size="icon" className="rounded-full shrink-0" aria-label="Send reply">
                       <Send className="w-4 h-4" />
                     </Button>
                   </div>

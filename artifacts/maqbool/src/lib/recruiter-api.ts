@@ -13,6 +13,7 @@ import {
   recruiterApplicationComparisonResponseSchema,
   recruiterApplicationDetailResponseSchema,
   recruiterApplicationListResponseSchema,
+  recruiterBulkApplicationStatusResponseSchema,
   recruiterCandidateListResponseSchema,
   recruiterCandidateProfileResponseSchema,
   recruiterDashboardStatsResponseSchema,
@@ -212,11 +213,12 @@ export async function updateRecruiterApplicationsStage(applicationIds: number[],
 }
 
 export async function updateRecruiterApplicationsStatus(applicationIds: number[], status: string) {
-  return authenticatedApiRequest<unknown>('/recruiter/applications/bulk/status', {
+  const response = await authenticatedApiRequest<unknown>('/recruiter/applications/bulk/status', {
     method: 'PATCH',
     body: JSON.stringify({ applicationIds, status }),
     headers: { 'Content-Type': 'application/json' },
   });
+  return recruiterBulkApplicationStatusResponseSchema.parse(response);
 }
 
 export function useRecruiterDashboard() {
@@ -239,6 +241,7 @@ export function useRecruiterApplicationStageMutation() {
         queryClient.invalidateQueries({ queryKey: ['recruiter-pipeline'] }),
         queryClient.invalidateQueries({ queryKey: ['recruiter-applications'] }),
         queryClient.invalidateQueries({ queryKey: ['recruiter-candidates'] }),
+        queryClient.invalidateQueries({ queryKey: ['recruiter-application'] }),
       ]);
     },
   });
@@ -255,6 +258,8 @@ export function useRecruiterApplicationStatusMutation() {
         queryClient.invalidateQueries({ queryKey: ['recruiter-pipeline'] }),
         queryClient.invalidateQueries({ queryKey: ['recruiter-applications'] }),
         queryClient.invalidateQueries({ queryKey: ['recruiter-candidates'] }),
+        queryClient.invalidateQueries({ queryKey: ['recruiter-application'] }),
+        queryClient.invalidateQueries({ queryKey: ['recruiter-offers'] }),
       ]);
     },
   });

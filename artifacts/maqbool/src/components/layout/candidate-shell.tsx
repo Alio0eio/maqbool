@@ -10,8 +10,8 @@ import {
   Upload,
 } from "lucide-react";
 import { Link } from "wouter";
-import { MOCK_NOTIFICATIONS } from "@/lib/mock-data";
 import { useAuth } from "@/lib/auth";
+import { useNotifications } from "@/lib/workflow-api";
 import { AppShell, type AppNavGroup } from "./app-shell";
 
 const NAV_GROUPS: AppNavGroup[] = [
@@ -39,7 +39,8 @@ const NAV_GROUPS: AppNavGroup[] = [
 
 export function CandidateShell({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
-  const unreadNotifications = MOCK_NOTIFICATIONS.filter((n) => n.userId === user?.id && !n.read).length;
+  const notificationsQuery = useNotifications(user?.id);
+  const unreadNotifications = notificationsQuery.data?.filter((notification) => !notification.read).length ?? 0;
 
   return (
     <AppShell
