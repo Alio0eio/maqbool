@@ -39,11 +39,22 @@ interface FeedProps {
   description?: string;
   onRead: (id: number) => void;
   onReadAll: () => void;
+  onOpen?: (item: FeedNotification) => void;
+  isReadAllPending?: boolean;
+  errorMessage?: string;
 }
 
 /** Notification list shared by both roles: filter, day-grouped, unread-first
  *  styling, and a one-tap action link where the notification has one. */
-export function NotificationFeed({ items, description, onRead, onReadAll }: FeedProps) {
+export function NotificationFeed({
+  items,
+  description,
+  onRead,
+  onReadAll,
+  onOpen,
+  isReadAllPending = false,
+  errorMessage,
+}: FeedProps) {
   const [filter, setFilter] = useState<"all" | "unread">("all");
   const unread = items.filter((n) => !n.read).length;
   const shown = [...items]
@@ -61,11 +72,13 @@ export function NotificationFeed({ items, description, onRead, onReadAll }: Feed
         eyebrow={unread > 0 ? `${unread} unread` : "All caught up"}
         description={description}
         actions={
-          <Button data-testid="btn-mark-all-read" variant="outline" className="gap-2" disabled={unread === 0} onClick={onReadAll}>
+          <Button data-testid="btn-mark-all-read" variant="outline" className="gap-2" disabled={unread === 0 || isReadAllPending} onClick={onReadAll}>
             <CheckCheck className="w-4 h-4" /> Mark all read
           </Button>
         }
       />
+
+      {errorMessage && <p role="alert" className="text-sm text-destructive">{errorMessage}</p>}
 
       <FilterTabs<"all" | "unread">
         aria-label="Filter notifications"
@@ -102,11 +115,11 @@ export function NotificationFeed({ items, description, onRead, onReadAll }: Feed
                       data-testid={`notification-${n.id}`}
                       role="button"
                       tabIndex={0}
-                      onClick={() => onRead(n.id)}
+                      onClick={() => onOpen ? onOpen(n) : onRead(n.id)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          onRead(n.id);
+                          onOpen ? onOpen(n) : onRead(n.id);
                         }
                       }}
                       className={cn(
@@ -134,7 +147,15 @@ export function NotificationFeed({ items, description, onRead, onReadAll }: Feed
                         {n.actionUrl && (
                           <Link
                             href={n.actionUrl}
-                            onClick={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (onOpen) {
+                                e.preventDefault();
+                                onOpen(n);
+                              } else {
+                                onRead(n.id);
+                              }
+                            }}
                             className="mt-2 inline-flex items-center gap-1 text-[12.5px] font-medium text-primary hover:underline"
                           >
                             View <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />

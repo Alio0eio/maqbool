@@ -67,10 +67,9 @@ candidate, application, or job fixtures:
 
 Interview questions and recording/submission/availability, screening question
 templates, and job alerts remain mock-backed or simulated because their live
-APIs are outside the implemented backend scope. Messaging and notification
-backend APIs are now available, but candidate and recruiter screens remain
-fixture-backed until frontend integration. Fixtures are not used as fallback
-data for API errors in the candidate screens connected above.
+APIs are outside the implemented backend scope. Offers, messaging, application
+status transitions/history, and notifications are now wired to their existing
+backend APIs; these screens do not fall back to fixtures on API errors.
 
 Validation for this cleanup:
 
@@ -1077,8 +1076,8 @@ available Drizzle migration check could not connect because the configured
 environment selected AWS Data API settings with no database name. Apply
 `0010_shared_inbox_outbox.sql` through the project's configured deployment
 migration process before relying on these endpoints in an environment.
-Frontend screens remain fixture-backed pending API integration, and a bulk
-status-update messaging endpoint is not part of this implementation.
+The supported frontend integrations are documented in Section 12. A distinct
+bulk status-update messaging endpoint is not part of this implementation.
 
 The implementation exposed and corrected a backend projection/update gap:
 the route previously returned only identity, location, skills, and basic
@@ -1327,8 +1326,8 @@ and profile projections only include candidates with applications to jobs in
 authorized companies. Resume downloads continue through the existing
 protected application-resume endpoint. No global-candidate or sourced-lead
 endpoint was introduced. The application detail and final-decision pages
-consume the protected application detail endpoint. Offer APIs now exist, but
-the recruiter offer UI remains fixture-backed pending integration.
+consume the protected application detail endpoint. Recruiter offer screens now
+use the protected offer endpoints.
 
 Interview listing/scheduling, interview question/feedback persistence,
 messaging, and event-backed activity feeds remain
@@ -1793,3 +1792,88 @@ rollback of expiration when event recording fails. The migration and generated D
 the configured database was synchronized with `pnpm --filter @workspace/db
 run push`; apply the schema to any other target database before deploying the
 endpoints.
+
+## 12. Offer, messaging, status, and notification frontend integration
+
+Implemented on 2026-12-28 using the existing authenticated API client,
+cookie-refresh flow, Zod contracts in `lib/api-zod`, and React Query. No
+duplicate API client or new state-management library was added.
+
+### API operations and screens
+
+| Feature | Integrated operations and UI |
+| --- | --- |
+| Recruiter offers | `GET /api/recruiter/applications/:applicationId/offers` lists full application offer history. Application details support `POST` draft creation, `PATCH` draft edits, `POST .../send`, and `POST .../withdraw`. The offer screen loads authorized applications and their offer history; there is no recruiter-wide offer-list route. |
+| Candidate offers | `GET /api/candidates/offers` fetches candidate-owned sent offers for `/candidate/applications/:id`. Accept/decline use the corresponding candidate actions and invalidate offer/application queries. Offer send/response/withdraw/expiry transitions are reflected by the backend application status. |
+| Shared Inbox | Both role message routes reuse `components/shared/inbox.tsx`: `GET /api/conversations`, `GET /api/conversations/:conversationId/messages?limit=100`, `POST` message with a fresh `Idempotency-Key`, and `POST /api/conversations/:conversationId/read`. Opening a thread creates backend read receipts; sent-message and conversation queries refresh after successful mutations. |
+| Application statuses | The recruiter status screen reads paginated `GET /api/recruiter/applications` and uses the existing bulk status `PATCH`; application detail uses single status `PATCH` and displays the event history included in the authorized application detail response. The UI exposes only transitions allowed by the backend. The centralized workflow generates candidate notifications. |
+| Notifications | Candidate and recruiter feeds fetch `GET /api/notifications` across supported `limit`/`beforeId` cursors, display type/title/body/time/read state, and use `POST /api/notifications/:notificationId/read` or `/read-all`. Notification clicks mark unread items read and navigate to role-specific message/application pages. Shell unread badges use the same user-scoped React Query cache. |
+
+Mutation buttons prevent duplicate submissions; API failures remain visible,
+and successful operations invalidate dependent application, offer, conversation,
+message, and notification queries. Validation uses backend-aligned request and
+response Zod schemas. Role capability checks gate recruiter offer and status
+actions; backend ownership and tenant checks remain authoritative.
+
+### Fixture retirement and remaining integration dependencies
+
+- Removed `MOCK_CONVERSATIONS`, `MOCK_NOTIFICATIONS`,
+  `RECRUITER_NOTIFICATIONS`, and the associated mock conversation/user helpers.
+- Replaced fixture-based Inbox sends/read state and local notification
+  mutations with API operations. The shared screen remains the single Inbox
+  implementation.
+- Replaced the disabled offer actions with persisted offer details and
+  recruiter/candidate offer operations.
+- Replaced the status screen's fixture candidate list and simulated message
+  action with supported bulk status transitions. Successful transitions use
+  the backend's existing automatic status notification.
+- **Outstanding backend dependency:** a distinct authorized bulk
+  status-update message endpoint does not exist. The UI explicitly documents
+  this dependency and does not invent or call a route for it.
+- Candidate-facing chronological status-event history is not currently
+  exposed by the backend. Candidates see their current application status and
+  offer lifecycle; the recruiter application detail shows recorded events.
+- Inbox currently loads the latest 100 messages in each selected conversation;
+  older history is available through backend cursors but has no load-older UI.
+- Expiration is lazy in the backend. Lists/actions reconcile due offers; no
+  periodic scheduler or push synchronization is configured.
+- Apply migration `0010_shared_inbox_outbox.sql` in each deployment database
+  before enabling the inbox and notification routes.
+
+### Files changed for this integration
+
+- `artifacts/maqbool/src/lib/workflow-api.ts` (new shared API operations,
+  response validation, query keys, and notification hooks).
+- `artifacts/maqbool/src/lib/workflow-api.test.ts` (focused frontend API
+  request and response-contract tests).
+- `lib/api-zod/src/inbox.ts`, `lib/api-zod/src/offers.ts`, and
+  `lib/api-zod/src/recruiter.ts` (backend-aligned response schemas).
+- `artifacts/maqbool/src/components/shared/inbox.tsx` and
+  `notification-feed.tsx`; `components/layout/candidate-shell.tsx` and
+  `recruiter-shell.tsx`.
+- Candidate application detail and notification pages; recruiter application
+  detail, offers, status-update, and notification pages.
+- `artifacts/maqbool/src/lib/recruiter-api.ts` (bulk-result validation and
+  query invalidation) and `src/lib/mock-data.ts` (retired communication
+  fixtures).
+- `RECRUITER_BACKEND_INTEGRATION_PLAN.md`.
+
+### Verification
+
+Validation performed for this change:
+
+```text
+pnpm run typecheck:libs                         passed
+pnpm --filter @workspace/maqbool typecheck      passed
+pnpm --filter @workspace/maqbool build          passed
+pnpm --filter @workspace/api-server typecheck   passed
+pnpm --filter @workspace/api-server test        passed (158 tests)
+pnpm --filter @workspace/api-server exec tsx --test ..\maqbool\src\lib\workflow-api.test.ts
+                                                passed (6 tests)
+git diff --check                                passed
+```
+
+The production build reports sourcemap-resolution, mixed static/dynamic import,
+and large-chunk warnings; it completes successfully. No authenticated browser
+test was run because this validation environment did not have a configured
+running database/API and test accounts.

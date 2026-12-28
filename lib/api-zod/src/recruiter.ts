@@ -171,6 +171,26 @@ export const recruiterApplicationEventQuerySchema = z
   })
   .strict();
 
+export const recruiterApplicationEventResponseSchema = z.object({
+  id: z.number().int().positive(),
+  type: z.enum([
+    "application_created",
+    "status_changed",
+    "stage_changed",
+    "offer_sent",
+    "offer_accepted",
+    "offer_declined",
+    "offer_withdrawn",
+    "offer_expired",
+  ]),
+  previousStatus: recruiterApplicationStatusSchema.nullable(),
+  newStatus: recruiterApplicationStatusSchema.nullable(),
+  actorUserId: z.number().int().positive(),
+  actorName: z.string(),
+  metadata: z.record(z.string(), z.unknown()).nullable(),
+  createdAt: z.string().datetime(),
+}).strict();
+
 export const recruiterApplicationTransitionSchema = z
   .object({
     status: recruiterApplicationStatusSchema,
@@ -204,6 +224,16 @@ export const recruiterBulkApplicationStatusSchema = z
     status: recruiterApplicationStatusSchema,
   })
   .strict();
+
+export const recruiterBulkApplicationStatusResponseSchema = z.object({
+  applications: z.array(z.unknown()),
+  succeededApplicationIds: z.array(z.number().int().positive()),
+  failedApplications: z.array(z.object({
+    applicationId: z.number().int().positive(),
+    code: z.string(),
+    message: z.string(),
+  }).strict()),
+}).strict();
 
 export const recruiterBulkApplicationStageSchema = z
   .object({
@@ -370,7 +400,7 @@ export const recruiterApplicationDetailResponseSchema = z.object({
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
   }).strict()),
-  events: z.array(z.unknown()),
+  events: z.array(recruiterApplicationEventResponseSchema),
 }).strict();
 
 export const recruiterApplicationComparisonResponseSchema = z.object({
@@ -677,6 +707,7 @@ export type RecruiterTeamParams = z.infer<typeof recruiterTeamParamsSchema>;
 export type RecruiterJobParams = z.infer<typeof recruiterJobParamsSchema>;
 export type RecruiterApplicationParams = z.infer<typeof recruiterApplicationParamsSchema>;
 export type RecruiterApplicationEventQuery = z.infer<typeof recruiterApplicationEventQuerySchema>;
+export type RecruiterApplicationEvent = z.infer<typeof recruiterApplicationEventResponseSchema>;
 export type RecruiterApplicationTransition = z.infer<typeof recruiterApplicationTransitionSchema>;
 export type RecruiterApplicationStageTransition = z.infer<typeof recruiterApplicationStageTransitionSchema>;
 export type RecruiterApplicationListQuery = z.infer<typeof recruiterApplicationListQuerySchema>;

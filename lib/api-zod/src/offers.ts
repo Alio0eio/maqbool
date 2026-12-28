@@ -72,5 +72,26 @@ export const declineOfferSchema = z
   })
   .strict();
 
+export const offerResponseSchema = z.object({
+  id: z.number().int().positive(),
+  applicationId: z.number().int().positive(),
+  status: z.enum(offerStatuses),
+  salary: z.string().nullable(),
+  currency: z.string().nullable(),
+  employmentType: z.enum(offerEmploymentTypes),
+  proposedStartDate: z.string().nullable(),
+  expiresAt: z.string().datetime().nullable(),
+  message: z.string().nullable(),
+  createdByUserId: z.number().int().positive().optional(),
+  previousApplicationStatus: z.string().nullable(),
+  sentAt: z.string().datetime().nullable(),
+  respondedAt: z.string().datetime().nullable(),
+  candidateResponseMessage: z.string().nullable(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export const offerListResponseSchema = z.array(offerResponseSchema);
+
 export type CreateOfferInput = z.infer<typeof createOfferSchema>;
 export type UpdateDraftOfferInput = z.infer<typeof updateDraftOfferSchema>;
+export type OfferResponse = z.infer<typeof offerResponseSchema>;
